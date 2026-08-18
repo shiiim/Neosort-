@@ -1,11 +1,5 @@
 """
-NeoSort - Pipeline Service (Review-II)
-
-Single FastAPI service that provides:
-- Web dashboard
-- REST API for capture, train, classify
-- MJPEG video streaming from server-side camera
-- Endpoint to capture a frame from the server camera
+NeoSort - Pipeline Service
 """
 
 from pathlib import Path

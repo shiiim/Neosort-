@@ -1,24 +1,6 @@
 """
 NeoSort - Pipeline Core
 
-This module is the consolidated replacement for capture_images.py,
-train_and_test.py, and live_demo.py. Same underlying logic (frozen
-MobileNetV2 embeddings -> StandardScaler -> KNN), but exposed as plain
-functions that main.py calls from API routes, instead of three separate
-scripts a human has to run by hand in the right order.
-
-State (the loaded model bundle) is held in memory in this module and
-mirrored to disk in MODEL_PATH, so a server restart picks up the last
-trained model automatically.
-
-NOTE ON CONSOLIDATION: the original repo had two slightly different
-training scripts (train_and_test.py used k=min(5, n_train) with distance
-weighting; dataset.py used a plain k=min(3, n_train)). This module
-standardizes on the train_and_test.py version since it's the more
-deliberate choice and is what the Review-I demo accuracy number came from.
-If dataset.py's numbers were quoted anywhere, they should be re-run
-against this version before Review-II so every reported figure traces
-back to one code path.
 """
 
 import base64
