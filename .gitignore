@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+env/
+venv/
+.env
+*.pkl
+*.joblib
+*.h5
+*.tflite
+*.onnx
+
+# Dataset images (optional – remove if you want to commit them)
+dataset/
+neosort_knn_model.joblib
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
