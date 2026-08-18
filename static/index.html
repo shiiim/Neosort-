@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NeoSort — Pipeline Control</title>
+<style>
+  :root {
+    --bg: #14171c;
+    --panel: #1c2027;
+    --panel-raised: #21262e;
+    --line: #2a2f38;
+    --text: #e8e6e1;
+    --text-dim: #8b929e;
+    --amber: #f5a623;
+    --amber-dim: #8a601c;
+    --green: #3ecf8e;
+    --red: #e5484d;
+    --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+    --sans: -apple-system, "Segoe UI", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    background-image:
+      radial-gradient(circle at 1px 1px, rgba(255,255,255,0.035) 1px, transparent 0);
+    background-size: 22px 22px;
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+  }
+
+  .frame {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 20px 20px 60px;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    margin-bottom: 18px;
+  }
+  .topbar .ident {
+    font-family: var(--mono);
+    letter-spacing: 0.06em;
+    font-size: 13px;
+    color: var(--text-dim);
+  }
+  .topbar .ident strong {
+    color: var(--text);
+    font-size: 15px;
+    letter-spacing: 0.02em;
+  }
+  .led-row { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
+  .led { width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 8px var(--red); transition: all .2s; }
+  .led.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+
+  .tabs { display: flex; gap: 4px; margin-bottom: 18px; }
+  .tab-btn {
+    flex: 1;
+    padding: 11px 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--text-dim);
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: all .15s;
+  }
+  .tab-btn:hover { color: var(--text); border-color: #3a4049; }
+  .tab-btn.active { color: var(--bg); background: var(--amber); border-color: var(--amber); font-weight: 600; }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 22px;
+    display: none;
+  }
+  .panel.active { display: block; }
+
+  h2 {
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--amber);
+    margin: 0 0 4px;
+  }
+  .sub { color: var(--text-dim); font-size: 13px; margin: 0 0 18px; line-height: 1.5; }
+
+  .cam-wrap {
+    position: relative;
+    background: #000;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    overflow: hidden;
+    aspect-ratio: 4/3;
+    max-width: 420px;
+  }
+  img.server-stream { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cam-corner {
+    position: absolute; width: 14px; height: 14px;
+    border-color: var(--amber); border-style: solid; opacity: 0.7;
+  }
+  .cam-corner.tl { top: 8px; left: 8px; border-width: 2px 0 0 2px; }
+  .cam-corner.tr { top: 8px; right: 8px; border-width: 2px 2px 0 0; }
+  .cam-corner.bl { bottom: 8px; left: 8px; border-width: 0 0 2px 2px; }
+  .cam-corner.br { bottom: 8px; right: 8px; border-width: 0 2px 2px 0; }
+
+  .row { display: flex; gap: 20px; flex-wrap: wrap; }
+  .col { flex: 1; min-width: 240px; }
+
+  label { display: block; font-family: var(--mono); font-size: 11px; color: var(--text-dim); letter-spacing: 0.05em; margin-bottom: 6px; text-transform: uppercase; }
+  input[type=text], select {
+    width: 100%; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line);
+    color: var(--text); border-radius: 3px; font-family: var(--sans); font-size: 14px; margin-bottom: 14px;
+  }
+  input[type=text]:focus, select:focus { outline: none; border-color: var(--amber); }
+
+  button.action {
+    padding: 12px 20px; background: var(--amber); color: #1a1400; border: none;
+    border-radius: 3px; font-weight: 700; font-size: 13px; letter-spacing: 0.03em;
+    cursor: pointer; font-family: var(--sans); transition: transform .1s, background .15s;
+  }
+  button.action:hover { background: #ffb43e; }
+  button.action:active { transform: scale(0.98); }
+  button.action:disabled { background: var(--amber-dim); color: #55420f; cursor: not-allowed; }
+  button.ghost {
+    padding: 8px 14px; background: transparent; color: var(--text-dim); border: 1px solid var(--line);
+    border-radius: 3px; font-size: 12px; cursor: pointer; font-family: var(--mono);
+  }
+  button.ghost:hover { color: var(--text); border-color: #3a4049; }
+
+  .upload-btn {
+    padding: 10px 16px;
+    background: var(--panel-raised);
+    border: 1px dashed var(--amber-dim);
+    color: var(--amber);
+    border-radius: 3px;
+    cursor: pointer;
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.06em;
+    display: inline-block;
+    margin-top: 6px;
+    transition: all .15s;
+  }
+  .upload-btn:hover { border-color: var(--amber); color: #ffb43e; }
+  #file-upload, #classify-file-upload { display: none; }
+
+  .delete-btn {
+    background: transparent;
+    border: 1px solid var(--line);
+    color: var(--text-dim);
+    border-radius: 3px;
+    cursor: pointer;
+    padding: 4px 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    transition: all .15s;
+  }
+  .delete-btn:hover { border-color: var(--red); color: var(--red); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { font-family: var(--mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); font-weight: 500; }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+
+  .log { margin-top: 14px; font-family: var(--mono); font-size: 12px; color: var(--text-dim); min-height: 18px; }
+  .log.ok { color: var(--green); }
+  .log.err { color: var(--red); }
+
+  .readout {
+    margin-top: 20px; padding: 18px; background: var(--panel-raised); border: 1px solid var(--line);
+    border-radius: 3px; text-align: center;
+  }
+  .readout .label { font-family: var(--mono); font-size: 26px; font-weight: 700; letter-spacing: 0.02em; }
+  .readout .label.unknown { color: var(--red); }
+  .readout .label.known { color: var(--green); }
+  .gauge-track { height: 8px; background: var(--bg); border-radius: 4px; margin: 14px 0 6px; overflow: hidden; border: 1px solid var(--line); }
+  .gauge-fill { height: 100%; background: linear-gradient(90deg, var(--red), var(--amber) 60%, var(--green)); border-radius: 4px; transition: width .3s; }
+  .gauge-caption { font-family: var(--mono); font-size: 11px; color: var(--text-dim); display: flex; justify-content: space-between; }
+
+  .empty-state { color: var(--text-dim); font-size: 13px; padding: 14px; border: 1px dashed var(--line); border-radius: 3px; text-align: center; }
+
+  /* Preview thumbs for uploads */
+  .preview-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0;
+  }
+  .preview-item {
+    position: relative;
+    width: 70px;
+    height: 70px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .preview-item img { width: 100%; height: 100%; object-fit: cover; }
+  .preview-item .remove-preview {
+    position: absolute;
+    top: 2px; right: 2px;
+    background: var(--red);
+    color: white;
+    border: none;
+    border-radius: 50%;
+    width: 18px; height: 18px;
+    font-size: 10px;
+    line-height: 18px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0.8;
+  }
+  .preview-item .remove-preview:hover { opacity: 1; }
+
+  /* Snapshot styling */
+  .snapshot-wrap {
+    margin-top: 18px;
+    text-align: center;
+  }
+  .snapshot-wrap img {
+    max-width: 100%;
+    max-height: 300px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: #000;
+  }
+  .snapshot-caption {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 6px;
+  }
+</style>
+</head>
+<body>
+<div class="frame">
+
+  <div class="topbar">
+    <div class="ident"><strong>NEOSORT</strong> // PIPELINE CONTROL</div>
+    <div class="led-row"><span class="led" id="led-model"></span><span id="led-model-text">MODEL: NOT TRAINED</span></div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="capture">01 · CAPTURE</button>
+    <button class="tab-btn" data-tab="train">02 · TRAIN</button>
+    <button class="tab-btn" data-tab="classify">03 · CLASSIFY</button>
+  </div>
+
+  <!-- CAPTURE -->
+  <div class="panel active" id="panel-capture">
+    <h2>Capture Samples</h2>
+    <p class="sub">Live view from the <strong>server camera</strong>. You can also upload images from your device.</p>
+    <div class="row">
+      <div class="col">
+        <div class="cam-wrap">
+          <img id="video-capture" src="/video_feed" class="server-stream" alt="Server camera feed" />
+          <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+          <div class="cam-corner bl"></div><div class="cam-corner br"></div>
+        </div>
+        <button class="ghost" id="btn-refresh-stream" style="margin-top:8px;">↻ Refresh Stream</button>
+      </div>
+      <div class="col">
+        <label>Category name</label>
+        <input type="text" id="capture-category" placeholder="e.g. aluminium_bracket" list="category-suggestions" />
+        <datalist id="category-suggestions"></datalist>
+
+        <button class="action" id="btn-capture">Capture Server Frame</button>
+
+        <div style="margin-top:18px;">
+          <label style="margin-bottom:4px;">Or upload images</label>
+          <label for="file-upload" class="upload-btn">📁 Choose Files</label>
+          <input type="file" id="file-upload" accept="image/*" multiple />
+          <button class="action" id="btn-upload" style="margin-left:8px;">Upload to Category</button>
+          <div class="log" id="upload-log"></div>
+          <div class="preview-grid" id="preview-grid"></div>
+        </div>
+
+        <div class="log" id="capture-log"></div>
+        <div id="category-table-wrap" style="margin-top:20px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TRAIN -->
+  <div class="panel" id="panel-train">
+    <h2>Train Classifier</h2>
+    <p class="sub">Re-embeds every captured image through the frozen MobileNetV2 extractor and re-fits the KNN classifier. Needs at least 2 categories with 2+ images each.</p>
+    <button class="action" id="btn-train">Train Model</button>
+    <div class="log" id="train-log"></div>
+    <div id="train-results"></div>
+  </div>
+
+  <!-- CLASSIFY -->
+  <div class="panel" id="panel-classify">
+    <h2>Live Classify</h2>
+    <p class="sub">Classify the current server camera frame, or upload an image. The snapshot below shows the exact image that was classified.</p>
+    <div class="row">
+      <div class="col">
+        <div class="cam-wrap">
+          <img id="video-classify" src="/video_feed" class="server-stream" alt="Server camera feed" />
+          <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+          <div class="cam-corner bl"></div><div class="cam-corner br"></div>
+        </div>
+        <button class="action" id="btn-classify" style="margin-top:14px;">Classify Server Frame</button>
+        <div style="margin-top:14px;">
+          <label for="classify-file-upload" class="upload-btn">📁 Upload Image</label>
+          <input type="file" id="classify-file-upload" accept="image/*" style="display:none;" />
+          <div class="log" id="classify-upload-log"></div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="empty-state" id="classify-empty">No classification yet — capture a frame or upload an image.</div>
+        <div class="readout" id="classify-readout" style="display:none;">
+          <div class="label" id="classify-label">—</div>
+          <div class="gauge-track"><div class="gauge-fill" id="classify-gauge" style="width:0%;"></div></div>
+          <div class="gauge-caption"><span id="classify-conf">0%</span><span>threshold 70%</span></div>
+        </div>
+
+        <!-- Snapshot of classified image -->
+        <div class="snapshot-wrap" id="snapshot-wrap" style="display:none;">
+          <div class="snapshot-caption">Last Classified Image</div>
+          <img id="classify-snapshot" alt="Classified snapshot" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ─── Stream refresh helper ──────────────────────────────────────────────
+function refreshStream(imgId) {
+  const img = document.getElementById(imgId);
+  if (img) {
+    img.src = '/video_feed?t=' + Date.now();
+  }
+}
+document.getElementById('btn-refresh-stream').addEventListener('click', () => {
+  refreshStream('video-capture');
+});
+
+// ─── Tabs ───────────────────────────────────────────────────────────────
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
+    if (btn.dataset.tab === 'capture') refreshStream('video-capture');
+    if (btn.dataset.tab === 'classify') refreshStream('video-classify');
+  });
+});
+
+// ─── Status polling & category table ────────────────────────────────────
+async function refreshStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+    const led = document.getElementById('led-model');
+    const ledText = document.getElementById('led-model-text');
+    led.classList.toggle('on', data.model_loaded);
+    ledText.textContent = data.model_loaded
+      ? `MODEL: TRAINED (${data.categories_trained.length} CATEGORIES)`
+      : 'MODEL: NOT TRAINED';
+    renderCategoryTable(data.dataset_categories);
+
+    const datalist = document.getElementById('category-suggestions');
+    datalist.innerHTML = Object.keys(data.dataset_categories).map(c => `<option value="${c}">`).join('');
+  } catch (e) { /* ignore */ }
+}
+refreshStatus();
+setInterval(refreshStatus, 4000);
+
+function renderCategoryTable(counts) {
+  const wrap = document.getElementById('category-table-wrap');
+  const entries = Object.entries(counts);
+  if (entries.length === 0) {
+    wrap.innerHTML = '<div class="empty-state">No categories captured yet.</div>';
+    return;
+  }
+  wrap.innerHTML = `<table><thead><tr><th>Category</th><th class="num">Images</th><th></th></tr></thead><tbody>
+    ${entries.map(([name, count]) => `
+      <tr>
+        <td>${name}</td>
+        <td class="num">${count}</td>
+        <td style="text-align:right;"><button class="delete-btn" data-category="${name}">✕</button></td>
+      </tr>
+    `).join('')}
+  </tbody></table>`;
+
+  wrap.querySelectorAll('.delete-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const cat = btn.dataset.category;
+      if (!confirm(`Delete category "${cat}" and all its images?`)) return;
+      try {
+        const res = await fetch(`/api/categories/${encodeURIComponent(cat)}`, { method: 'DELETE' });
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Delete failed');
+        }
+        refreshStatus();
+      } catch (e) {
+        alert('Delete error: ' + e.message);
+      }
+    });
+  });
+}
+
+// ─── Capture from server camera ─────────────────────────────────────────
+document.getElementById('btn-capture').addEventListener('click', async () => {
+  const category = document.getElementById('capture-category').value.trim();
+  const log = document.getElementById('capture-log');
+  if (!category) { log.textContent = 'Enter a category name first.'; log.className = 'log err'; return; }
+
+  try {
+    const frameRes = await fetch('/api/capture_server_frame', { method: 'POST' });
+    if (!frameRes.ok) {
+      const err = await frameRes.json();
+      throw new Error(err.detail || 'Could not get camera frame');
+    }
+    const frameData = await frameRes.json();
+    const image = frameData.image;
+
+    const res = await fetch('/api/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category, image })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Capture failed');
+    log.textContent = `Saved. ${category}: ${data.count} image(s) total.`;
+    log.className = 'log ok';
+    refreshStatus();
+    refreshStream('video-capture');
+  } catch (e) {
+    log.textContent = e.message;
+    log.className = 'log err';
+  }
+});
+
+// ─── File preview & upload ──────────────────────────────────────────────
+const fileInput = document.getElementById('file-upload');
+const previewGrid = document.getElementById('preview-grid');
+const selectedFiles = [];
+
+fileInput.addEventListener('change', () => {
+  previewGrid.innerHTML = '';
+  selectedFiles.length = 0;
+  for (const file of fileInput.files) {
+    selectedFiles.push(file);
+    const item = document.createElement('div');
+    item.className = 'preview-item';
+    const img = document.createElement('img');
+    img.src = URL.createObjectURL(file);
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'remove-preview';
+    removeBtn.textContent = '×';
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = selectedFiles.indexOf(file);
+      if (idx > -1) selectedFiles.splice(idx, 1);
+      item.remove();
+      if (selectedFiles.length === 0) fileInput.value = '';
+    });
+    item.appendChild(img);
+    item.appendChild(removeBtn);
+    previewGrid.appendChild(item);
+  }
+  refreshStream('video-capture');
+});
+
+document.getElementById('btn-upload').addEventListener('click', async () => {
+  const category = document.getElementById('capture-category').value.trim();
+  const log = document.getElementById('upload-log');
+  if (!category) { log.textContent = 'Enter a category name first.'; log.className = 'log err'; return; }
+  if (selectedFiles.length === 0) { log.textContent = 'Select at least one image.'; log.className = 'log err'; return; }
+
+  log.textContent = `Uploading 0/${selectedFiles.length}...`;
+  log.className = 'log';
+
+  for (let i = 0; i < selectedFiles.length; i++) {
+    try {
+      const file = selectedFiles[i];
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const res = await fetch('/api/capture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ category, image: dataUrl })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Upload failed');
+      log.textContent = `Uploaded ${i+1}/${selectedFiles.length} (${data.count} total for ${category})`;
+      log.className = 'log ok';
+      refreshStatus();
+    } catch (e) {
+      log.textContent = `Error on file ${i+1}: ${e.message}`;
+      log.className = 'log err';
+      break;
+    }
+  }
+
+  previewGrid.innerHTML = '';
+  selectedFiles.length = 0;
+  fileInput.value = '';
+  refreshStream('video-capture');
+});
+
+// ─── Train ──────────────────────────────────────────────────────────────
+document.getElementById('btn-train').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-train');
+  const log = document.getElementById('train-log');
+  const results = document.getElementById('train-results');
+  btn.disabled = true; btn.textContent = 'Training…';
+  log.textContent = 'Extracting embeddings and fitting KNN — this can take a moment.';
+  log.className = 'log';
+
+  try {
+    const res = await fetch('/api/train', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Training failed');
+
+    log.textContent = `Done. Trained on ${data.n_train} samples, tested on ${data.n_test}.`;
+    log.className = 'log ok';
+
+    const rows = data.categories.map(c => {
+      const r = data.classification_report[c] || {};
+      return `<tr><td>${c}</td>
+        <td class="num">${((r.precision||0)*100).toFixed(0)}%</td>
+        <td class="num">${((r.recall||0)*100).toFixed(0)}%</td>
+        <td class="num">${((r['f1-score']||0)*100).toFixed(0)}%</td></tr>`;
+    }).join('');
+
+    results.innerHTML = `
+      <div class="readout" style="text-align:left; margin-top:18px;">
+        <div class="gauge-caption" style="margin-bottom:8px;"><span>TEST ACCURACY</span><span>${(data.accuracy*100).toFixed(1)}%</span></div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${(data.accuracy*100).toFixed(1)}%;"></div></div>
+      </div>
+      <table style="margin-top:16px;">
+        <thead><tr><th>Category</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    refreshStatus();
+  } catch (e) {
+    log.textContent = e.message; log.className = 'log err';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Train Model';
+  }
+});
+
+// ─── Classify from server camera ────────────────────────────────────────
+document.getElementById('btn-classify').addEventListener('click', async () => {
+  try {
+    const frameRes = await fetch('/api/capture_server_frame', { method: 'POST' });
+    if (!frameRes.ok) {
+      const err = await frameRes.json();
+      throw new Error(err.detail || 'Could not get camera frame');
+    }
+    const frameData = await frameRes.json();
+    await classifyImage(frameData.image);
+    refreshStream('video-classify');
+  } catch (e) {
+    document.getElementById('classify-empty').style.display = 'block';
+    document.getElementById('classify-empty').textContent = e.message;
+    document.getElementById('classify-readout').style.display = 'none';
+  }
+});
+
+// ─── Classify from uploaded file ────────────────────────────────────────
+document.getElementById('classify-file-upload').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+  await classifyImage(dataUrl);
+  e.target.value = '';
+  refreshStream('video-classify');
+});
+
+async function classifyImage(image) {
+  // Show snapshot immediately
+  const snapshotWrap = document.getElementById('snapshot-wrap');
+  const snapshotImg = document.getElementById('classify-snapshot');
+  snapshotImg.src = image;
+  snapshotWrap.style.display = 'block';
+
+  try {
+    const res = await fetch('/api/classify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Classification failed');
+
+    document.getElementById('classify-empty').style.display = 'none';
+    const readout = document.getElementById('classify-readout');
+    readout.style.display = 'block';
+
+    const labelEl = document.getElementById('classify-label');
+    labelEl.textContent = data.label;
+    labelEl.className = 'label ' + (data.is_unknown ? 'unknown' : 'known');
+
+    document.getElementById('classify-gauge').style.width = (data.confidence * 100).toFixed(0) + '%';
+    document.getElementById('classify-conf').textContent = (data.confidence * 100).toFixed(0) + '%';
+  } catch (e) {
+    document.getElementById('classify-empty').style.display = 'block';
+    document.getElementById('classify-empty').textContent = e.message;
+    document.getElementById('classify-readout').style.display = 'none';
+  }
+}
+</script>
+</body>
+</html>
