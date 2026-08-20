@@ -1,6 +1,12 @@
 """
 NeoSort - Pipeline Core
 
+Consolidated replacement for capture_images.py, train_and_test.py, and live_demo.py.
+Same underlying logic (frozen MobileNetV2 embeddings -> StandardScaler -> KNN),
+but exposed as plain functions that main.py calls from API routes.
+
+Now includes automatic object cropping (Otsu threshold + largest contour)
+to reduce background interference during both training and classification.
 """
 
 import base64
@@ -33,18 +39,40 @@ _model_bundle: Optional[dict] = None  # {"knn", "scaler", "categories"}
 _last_train_report: Optional[dict] = None
 
 
-def get_extractor() -> MobileNetV2FeatureExtractor:
-    """Lazy-load the (relatively expensive) MobileNetV2 backbone once."""
-    global _extractor
-    if _extractor is None:
-        _extractor = MobileNetV2FeatureExtractor()
-    return _extractor
+# --- Automatic object cropping --------------------------------------------
 
+def crop_to_object(frame, pad=20):
+    """
+    Automatically crop the largest object from the frame using Otsu thresholding
+    and contour detection. Works best with a plain, uniform background and a
+    single object in the frame. If no object is found, the original frame is
+    returned unchanged.
+    """
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, thresh = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
-def _try_load_model_from_disk() -> None:
-    global _model_bundle
-    if _model_bundle is None and MODEL_PATH.exists():
-        _model_bundle = joblib.load(MODEL_PATH)
+    # OpenCV 4 returns two values, OpenCV 3 returns three
+    contours = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if len(contours) == 3:
+        _, contours, _ = contours
+    else:
+        contours = contours[1] if len(contours) == 2 else contours[0]
+
+    if not contours:
+        return frame  # fallback: no object found
+
+    # Take the largest contour as the object
+    c = max(contours, key=cv2.contourArea)
+    x, y, w, h = cv2.boundingRect(c)
+
+    # Add padding, but keep inside image bounds
+    x0 = max(0, x - pad)
+    y0 = max(0, y - pad)
+    x1 = min(frame.shape[1], x + w + pad)
+    y1 = min(frame.shape[0], y + h + pad)
+
+    return frame[y0:y1, x0:x1]
 
 
 # --- Image decoding ----------------------------------------------------------
@@ -63,6 +91,20 @@ def decode_base64_image(data_url: str) -> np.ndarray:
     if img is None:
         raise ValueError("Could not decode image data.")
     return img
+
+
+def get_extractor() -> MobileNetV2FeatureExtractor:
+    """Lazy-load the (relatively expensive) MobileNetV2 backbone once."""
+    global _extractor
+    if _extractor is None:
+        _extractor = MobileNetV2FeatureExtractor()
+    return _extractor
+
+
+def _try_load_model_from_disk() -> None:
+    global _model_bundle
+    if _model_bundle is None and MODEL_PATH.exists():
+        _model_bundle = joblib.load(MODEL_PATH)
 
 
 # --- Dataset / capture -------------------------------------------------------
@@ -125,6 +167,10 @@ def _load_embeddings():
             img = cv2.imread(path)
             if img is None:
                 continue
+
+            # Apply automatic cropping before feature extraction
+            img = crop_to_object(img)
+
             X.append(extractor.extract(img))
             y.append(category)
 
@@ -195,6 +241,10 @@ def classify(image_b64: str) -> dict:
         raise ValueError("No trained model yet. Train the pipeline first.")
 
     img = decode_base64_image(image_b64)
+
+    # Apply automatic cropping before feature extraction
+    img = crop_to_object(img)
+
     extractor = get_extractor()
     embedding = extractor.extract(img).reshape(1, -1)
     embedding_scaled = _model_bundle["scaler"].transform(embedding)
