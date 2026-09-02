@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NeoSort — Pipeline Control</title>
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<div class="frame">
+
+  <div class="topbar">
+    <div class="ident"><strong>NEOSORT</strong> // PIPELINE CONTROL</div>
+    <div class="led-row"><span class="led" id="led-model"></span><span id="led-model-text">MODEL: NOT TRAINED</span></div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="capture">01 · CAPTURE</button>
+    <button class="tab-btn" data-tab="train">02 · TRAIN</button>
+    <button class="tab-btn" data-tab="classify">03 · CLASSIFY</button>
+  </div>
+
+  <!-- CAPTURE -->
+  <div class="panel active" id="panel-capture">
+    <h2>Capture Samples</h2>
+    <p class="sub">Live view from the <strong>server camera</strong>. You can also upload images from your device.</p>
+    <div class="row">
+      <div class="col">
+        <div class="cam-wrap">
+          <img id="video-capture" src="/video_feed" class="server-stream" alt="Server camera feed" />
+          <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+          <div class="cam-corner bl"></div><div class="cam-corner br"></div>
+        </div>
+        <button class="ghost" id="btn-refresh-stream" style="margin-top:8px;">↻ Refresh Stream</button>
+      </div>
+      <div class="col">
+        <label>Category name</label>
+        <input type="text" id="capture-category" placeholder="e.g. aluminium_bracket" list="category-suggestions" />
+        <datalist id="category-suggestions"></datalist>
+
+        <button class="action" id="btn-capture">Capture Server Frame</button>
+
+        <div style="margin-top:18px;">
+          <label style="margin-bottom:4px;">Or upload images</label>
+          <label for="file-upload" class="upload-btn">📁 Choose Files</label>
+          <input type="file" id="file-upload" accept="image/*" multiple />
+          <button class="action" id="btn-upload" style="margin-left:8px;">Upload to Category</button>
+          <div class="log" id="upload-log"></div>
+          <div class="preview-grid" id="preview-grid"></div>
+        </div>
+
+        <div class="log" id="capture-log"></div>
+        <div id="category-table-wrap" style="margin-top:20px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TRAIN -->
+  <div class="panel" id="panel-train">
+    <h2>Train Classifier</h2>
+    <p class="sub">Re-embeds every captured image through the frozen MobileNetV2 extractor and re-fits the KNN classifier. Needs at least 2 categories with 2+ images each.</p>
+    <button class="action" id="btn-train">Train Model</button>
+    <div class="log" id="train-log"></div>
+    <div id="train-results"></div>
+  </div>
+
+  <!-- CLASSIFY -->
+  <div class="panel" id="panel-classify">
+    <h2>Live Classify</h2>
+    <p class="sub">Classify the current server camera frame, or upload an image. The snapshot below shows the exact image that was classified.</p>
+    <div class="row">
+      <div class="col">
+        <div class="cam-wrap">
+          <img id="video-classify" src="/video_feed" class="server-stream" alt="Server camera feed" />
+          <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+          <div class="cam-corner bl"></div><div class="cam-corner br"></div>
+        </div>
+        <button class="action" id="btn-classify" style="margin-top:14px;">Classify Server Frame</button>
+        <div style="margin-top:14px;">
+          <label for="classify-file-upload" class="upload-btn">📁 Upload Image</label>
+          <input type="file" id="classify-file-upload" accept="image/*" style="display:none;" />
+          <div class="log" id="classify-upload-log"></div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="empty-state" id="classify-empty">No classification yet — capture a frame or upload an image.</div>
+        <div class="readout" id="classify-readout" style="display:none;">
+          <div class="label" id="classify-label">—</div>
+          <div class="gauge-track"><div class="gauge-fill" id="classify-gauge" style="width:0%;"></div></div>
+          <div class="gauge-caption"><span id="classify-conf">0%</span><span>threshold 70%</span></div>
+        </div>
+
+        <!-- Snapshot of classified image -->
+        <div class="snapshot-wrap" id="snapshot-wrap" style="display:none;">
+          <div class="snapshot-caption">Last Classified Image</div>
+          <img id="classify-snapshot" alt="Classified snapshot" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script src="/static/js/api.js"></script>
+<script src="/static/js/tabs.js"></script>
+<script src="/static/js/capture.js"></script>
+<script src="/static/js/train.js"></script>
+<script src="/static/js/classify.js"></script>
+</body>
+</html>

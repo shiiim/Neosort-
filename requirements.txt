@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+opencv-python
+joblib
+numpy
+scikit-learn
+torch
+torchvision
+pillow
+jinja2

@@ -21,7 +21,7 @@ from feature_extractor import MobileNetV2FeatureExtractor
 
 BASE_DIR = Path(__file__).resolve().parent
 DATASET_DIR = BASE_DIR / "dataset"
-MODEL_PATH = BASE_DIR / "neosort_knn_model.joblib"
+MODEL_PATH = BASE_DIR / "models" / "neosort_knn_model.joblib"
 CONFIDENCE_THRESHOLD = 0.7
 
 DATASET_DIR.mkdir(exist_ok=True)

@@ -5,9 +5,10 @@ NeoSort - Pipeline Service
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 import base64
 import time
@@ -19,6 +20,7 @@ from camera import CameraStream
 BASE_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(title="NeoSort Pipeline")
+templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
 
 # --- Request schemas ---------------------------------------------------------
@@ -81,8 +83,8 @@ def capture_server_frame():
 # --- Dashboard ----------------------------------------------------------------
 
 @app.get("/", response_class=HTMLResponse)
-def dashboard():
-    return FileResponse(BASE_DIR / "static" / "index.html")
+def dashboard(request: Request):
+    return templates.TemplateResponse(request=request, name="index.html")
 
 
 # --- API: status / categories --------------------------------------------------
