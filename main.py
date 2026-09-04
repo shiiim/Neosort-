@@ -101,7 +101,10 @@ def api_categories():
 
 @app.delete("/api/categories/{category}")
 def api_delete_category(category: str):
-    pipeline.delete_category(category)
+    try:
+        pipeline.delete_category(category)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True}
 
 

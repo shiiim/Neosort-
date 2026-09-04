@@ -5,6 +5,8 @@ NeoSort - Pipeline Core
 
 import base64
 import glob
+import re
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -26,10 +28,24 @@ CONFIDENCE_THRESHOLD = 0.7
 
 DATASET_DIR.mkdir(exist_ok=True)
 
+_CATEGORY_RE = re.compile(r'^[A-Za-z0-9_\-]+$')
+
+
+def _validate_category_name(name: str) -> None:
+    """Reject category names that could escape the dataset/ directory."""
+    if not name:
+        raise ValueError("Category name cannot be empty.")
+    if not _CATEGORY_RE.match(name):
+        raise ValueError(
+            f"Invalid category name '{name}'. "
+            "Use only letters, numbers, underscores, or hyphens."
+        )
+
 # --- In-memory state -------------------------------------------------------
 
 _extractor: Optional[MobileNetV2FeatureExtractor] = None
-_model_bundle: Optional[dict] = None  # {"knn", "scaler", "categories"}
+_model_bundle: Optional[dict] = None  # {"knn", "scaler", "categories", "last_report"}
+_model_lock = threading.Lock()        # guards all reads/writes to _model_bundle
 _last_train_report: Optional[dict] = None
 
 
@@ -42,9 +58,13 @@ def get_extractor() -> MobileNetV2FeatureExtractor:
 
 
 def _try_load_model_from_disk() -> None:
-    global _model_bundle
-    if _model_bundle is None and MODEL_PATH.exists():
-        _model_bundle = joblib.load(MODEL_PATH)
+    global _model_bundle, _last_train_report
+    with _model_lock:
+        if _model_bundle is None and MODEL_PATH.exists():
+            _model_bundle = joblib.load(MODEL_PATH)
+            # Restore report from bundle if it was persisted (new format)
+            if _last_train_report is None:
+                _last_train_report = _model_bundle.get("last_report")
 
 
 # --- Image decoding ----------------------------------------------------------
@@ -81,8 +101,7 @@ def get_categories() -> dict:
 def save_capture(category: str, image_b64: str) -> int:
     """Save one captured frame under dataset/<category>/, return new count."""
     category = category.strip()
-    if not category:
-        raise ValueError("Category name cannot be empty.")
+    _validate_category_name(category)
 
     img = decode_base64_image(image_b64)
     out_dir = DATASET_DIR / category
@@ -97,6 +116,7 @@ def save_capture(category: str, image_b64: str) -> int:
 
 def delete_category(category: str) -> None:
     import shutil
+    _validate_category_name(category)
     out_dir = DATASET_DIR / category
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -156,19 +176,15 @@ def train() -> dict:
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
 
-    k = min(5, len(X_train))
+    k = min(5, len(X_train))   # never exceed training-set size
     if k % 2 == 0:
-        k += 1
+        k = max(1, k - 1)      # go DOWN to stay odd and within bounds
     knn = KNeighborsClassifier(n_neighbors=k, weights="distance")
     knn.fit(X_train_scaled, y_train)
 
     y_pred = knn.predict(X_test_scaled)
     acc = accuracy_score(y_test, y_pred)
     report = classification_report(y_test, y_pred, zero_division=0, output_dict=True)
-
-    bundle = {"knn": knn, "scaler": scaler, "categories": categories}
-    joblib.dump(bundle, MODEL_PATH)
-    _model_bundle = bundle
 
     _last_train_report = {
         "accuracy": acc,
@@ -180,6 +196,17 @@ def train() -> dict:
         "classification_report": report,
         "trained_at": time.time(),
     }
+
+    bundle = {
+        "knn": knn,
+        "scaler": scaler,
+        "categories": categories,
+        "last_report": _last_train_report,   # persisted so it survives restart
+    }
+    joblib.dump(bundle, MODEL_PATH)
+    with _model_lock:
+        _model_bundle = bundle
+
     return _last_train_report
 
 
@@ -191,15 +218,17 @@ def get_last_train_report() -> Optional[dict]:
 
 def classify(image_b64: str) -> dict:
     _try_load_model_from_disk()
-    if _model_bundle is None:
+    with _model_lock:
+        bundle = _model_bundle          # snapshot under lock; safe to use freely after
+    if bundle is None:
         raise ValueError("No trained model yet. Train the pipeline first.")
 
     img = decode_base64_image(image_b64)
     extractor = get_extractor()
     embedding = extractor.extract(img).reshape(1, -1)
-    embedding_scaled = _model_bundle["scaler"].transform(embedding)
+    embedding_scaled = bundle["scaler"].transform(embedding)
 
-    knn = _model_bundle["knn"]
+    knn = bundle["knn"]
     proba = knn.predict_proba(embedding_scaled)[0]
     confidence = float(max(proba))
     pred = knn.predict(embedding_scaled)[0]
