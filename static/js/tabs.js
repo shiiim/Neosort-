@@ -13,3 +13,5 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     if (btn.dataset.tab === 'classify') refreshStream('video-classify');
   });
 });
+
+

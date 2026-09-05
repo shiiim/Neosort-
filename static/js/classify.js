@@ -31,6 +31,8 @@ document.getElementById('classify-file-upload').addEventListener('change', async
   refreshStream('video-classify');
 });
 
+
+
 async function classifyImage(image) {
   // Show snapshot immediately
   const snapshotWrap = document.getElementById('snapshot-wrap');

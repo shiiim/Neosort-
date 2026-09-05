@@ -24,7 +24,7 @@ from feature_extractor import MobileNetV2FeatureExtractor
 BASE_DIR = Path(__file__).resolve().parent
 DATASET_DIR = BASE_DIR / "dataset"
 MODEL_PATH = BASE_DIR / "models" / "neosort_knn_model.joblib"
-CONFIDENCE_THRESHOLD = 0.7
+CONFIDENCE_THRESHOLD = 0.50
 # Number of augmented variants generated per captured image during training.
 # 5 = 6x effective dataset size  |  0 = augmentation disabled
 N_AUGMENT = 5
@@ -50,6 +50,11 @@ _extractor: Optional[MobileNetV2FeatureExtractor] = None
 _model_bundle: Optional[dict] = None  # {"knn", "scaler", "categories", "last_report"}
 _model_lock = threading.Lock()        # guards all reads/writes to _model_bundle
 _last_train_report: Optional[dict] = None
+
+# Training background-task state (Step 3.1)
+_train_lock  = threading.Lock()       # prevents two simultaneous Train calls
+_train_state: dict = {"status": "idle", "error": None}
+                                      # status: idle | running | done | error
 
 
 def get_extractor() -> MobileNetV2FeatureExtractor:
@@ -311,6 +316,41 @@ def get_last_train_report() -> Optional[dict]:
     return _last_train_report
 
 
+def get_train_status() -> dict:
+    """Return current background training state for the frontend to poll."""
+    return dict(_train_state)   # shallow copy — safe to return
+
+
+def start_training_background() -> dict:
+    """
+    Step 3.1 — Non-blocking training.
+    Launches train() in a daemon thread and returns immediately.
+    Returns {"status": "running"} or {"status": "error", "error": "..."}
+    if training is already in progress or couldn't start.
+    """
+    global _train_state
+
+    if not _train_lock.acquire(blocking=False):
+        # Another train is already running
+        return {"status": "already_running"}
+
+    _train_state = {"status": "running", "error": None}
+
+    def _worker():
+        global _train_state
+        try:
+            train()                                          # the real work
+            _train_state = {"status": "done", "error": None}
+        except Exception as exc:
+            _train_state = {"status": "error", "error": str(exc)}
+        finally:
+            _train_lock.release()
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    return {"status": "running"}
+
+
 # --- Classification -----------------------------------------------------------
 
 def classify(image_b64: str) -> dict:
@@ -327,9 +367,20 @@ def classify(image_b64: str) -> dict:
     embedding_scaled = normalize(bundle["scaler"].transform(embedding), norm="l2")
 
     knn = bundle["knn"]
-    proba = knn.predict_proba(embedding_scaled)[0]
-    confidence = float(max(proba))
+    distances, _ = knn.kneighbors(embedding_scaled)
     pred = knn.predict(embedding_scaled)[0]
+
+    # Nearest neighbor cosine distance (0 = identical, 1 = orthogonal)
+    min_dist = float(distances[0][0])
+    similarity = max(0.0, 1.0 - min_dist)
+
+    # Class consensus among k neighbors
+    pred_idx = list(knn.classes_).index(pred)
+    proba = knn.predict_proba(embedding_scaled)[0]
+    consensus = float(proba[pred_idx])
+
+    # Distance-aware confidence: similarity to training set * neighbor consensus
+    confidence = float(similarity * consensus)
 
     is_unknown = confidence < CONFIDENCE_THRESHOLD
     return {

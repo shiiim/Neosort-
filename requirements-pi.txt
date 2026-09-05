@@ -1,0 +1,14 @@
+# NeoSort — Raspberry Pi 5 Runtime Requirements
+# Install on the Pi: pip install -r requirements-pi.txt
+# Do NOT install torch/torchvision on the Pi.
+
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+opencv-python-headless==4.10.0.84   # headless = no GUI deps, smaller install
+joblib==1.4.2
+numpy==1.26.4
+scikit-learn==1.5.2
+pillow==10.4.0
+jinja2==3.1.4
+paho-mqtt==2.1.0                    # Phase 4 — MQTT publisher
+tflite-runtime==2.14.0              # lightweight TFLite (NOT full TensorFlow)

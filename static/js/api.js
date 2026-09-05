@@ -5,3 +5,5 @@ function refreshStream(imgId) {
     img.src = '/video_feed?t=' + Date.now();
   }
 }
+
+

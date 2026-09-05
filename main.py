@@ -45,16 +45,24 @@ except RuntimeError as e:
     camera = None
 
 
-# --- MJPEG video feed --------------------------------------------------------
+# --- MJPEG video feed (Step 3.3: generator exits cleanly on disconnect) -------
 
 def generate_mjpeg():
-    while True:
-        if camera:
-            jpeg = camera.encode_jpeg()
-            if jpeg:
-                yield (b'--frame\r\n'
-                       b'Content-Type: image/jpeg\r\n\r\n' + jpeg + b'\r\n')
-        time.sleep(0.03)
+    """
+    Yield MJPEG frames until the client disconnects.
+    The try/finally ensures the generator is cleaned up even if the client
+    closes the tab mid-stream (GeneratorExit is raised by ASGI on disconnect).
+    """
+    try:
+        while True:
+            if camera:
+                jpeg = camera.encode_jpeg()
+                if jpeg:
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n\r\n' + jpeg + b'\r\n')
+            time.sleep(0.033)   # ~30 FPS cap
+    except GeneratorExit:
+        pass   # client disconnected — generator cleaned up by ASGI
 
 
 @app.get("/video_feed")
@@ -119,14 +127,39 @@ def api_capture(req: CaptureRequest):
     return {"category": req.category, "count": count}
 
 
-# --- API: train -----------------------------------------------------------------
+# --- API: train (Step 3.1 — non-blocking) ---------------------------------------
 
 @app.post("/api/train")
 def api_train():
-    try:
-        report = pipeline.train()
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    """
+    Start training in a background thread and return immediately.
+    Poll /api/train/status to check progress.
+    When status == 'done', fetch /api/train/report for the full result.
+    """
+    result = pipeline.start_training_background()
+    if result["status"] == "already_running":
+        raise HTTPException(status_code=409, detail="Training is already in progress.")
+    return result   # {"status": "running"}
+
+
+@app.get("/api/train/status")
+def api_train_status():
+    """
+    Returns current training state:
+      {"status": "idle"}
+      {"status": "running"}
+      {"status": "done"}
+      {"status": "error", "error": "...message..."}
+    """
+    return pipeline.get_train_status()
+
+
+@app.get("/api/train/report")
+def api_train_report():
+    """Return the last completed training report (persists across restarts)."""
+    report = pipeline.get_last_train_report()
+    if report is None:
+        raise HTTPException(status_code=404, detail="No training report yet. Train the model first.")
     return report
 
 
@@ -143,3 +176,8 @@ def api_classify(req: ClassifyRequest):
 
 # Serve static assets
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

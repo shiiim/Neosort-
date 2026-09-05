@@ -85,6 +85,7 @@ document.getElementById('btn-capture').addEventListener('click', async () => {
   }
 });
 
+
 // ─── File preview & upload ──────────────────────────────────────────────
 const fileInput = document.getElementById('file-upload');
 const previewGrid = document.getElementById('preview-grid');
