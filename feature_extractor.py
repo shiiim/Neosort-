@@ -57,14 +57,14 @@ def _load_interpreter(model_path: Path):
 
 # ── Feature extractor class ───────────────────────────────────────────────────
 
-class MobileNetV2FeatureExtractor:
+class FeatureExtractor:
     """
     TFLite-based CNN feature extractor.
-    Public interface is identical to the old PyTorch version:
+    Public interface:
         extract(bgr_image: np.ndarray) -> np.ndarray   shape (1280,)
 
-    Named MobileNetV2FeatureExtractor for backward compatibility with pipeline.py.
-    Internally uses whichever .tflite model TFLITE_MODEL points to.
+    Internally uses whichever .tflite model TFLITE_MODEL points to
+    (currently EfficientNet-B0 by default).
     """
 
     def __init__(self):
@@ -119,3 +119,7 @@ class MobileNetV2FeatureExtractor:
         embedding = self._interpreter.get_tensor(self._output_details[0]["index"])
 
         return embedding.flatten().astype(np.float32)   # (1280,)
+
+
+# Alias for backward compatibility
+MobileNetV2FeatureExtractor = FeatureExtractor

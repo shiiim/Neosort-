@@ -19,7 +19,7 @@ from sklearn.model_selection import StratifiedKFold, cross_val_predict, train_te
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import StandardScaler, normalize
 
-from feature_extractor import MobileNetV2FeatureExtractor
+from feature_extractor import FeatureExtractor
 
 BASE_DIR = Path(__file__).resolve().parent
 DATASET_DIR = BASE_DIR / "dataset"
@@ -46,7 +46,7 @@ def _validate_category_name(name: str) -> None:
 
 # --- In-memory state -------------------------------------------------------
 
-_extractor: Optional[MobileNetV2FeatureExtractor] = None
+_extractor: Optional[FeatureExtractor] = None
 _model_bundle: Optional[dict] = None  # {"knn", "scaler", "categories", "last_report"}
 _model_lock = threading.Lock()        # guards all reads/writes to _model_bundle
 _last_train_report: Optional[dict] = None
@@ -57,11 +57,11 @@ _train_state: dict = {"status": "idle", "error": None}
                                       # status: idle | running | done | error
 
 
-def get_extractor() -> MobileNetV2FeatureExtractor:
-    """Lazy-load the (relatively expensive) MobileNetV2 backbone once."""
+def get_extractor() -> FeatureExtractor:
+    """Lazy-load the feature extractor backbone once."""
     global _extractor
     if _extractor is None:
-        _extractor = MobileNetV2FeatureExtractor()
+        _extractor = FeatureExtractor()
     return _extractor
 
 
