@@ -1,0 +1,15 @@
+{
+  "map": {
+    "cellotapes": 2,
+    "Cobaforte-OD_medicine": 3,
+    "Keys": 1,
+    "Long_Screw": 2,
+    "Pen": 3,
+    "Plastic_bottel": 4,
+    "Screwdriver_bit": 5,
+    "Short_Screw": 4,
+    "Spanner": 5,
+    "VELOZ-D_medicine": 3
+  },
+  "num_bins": 5
+}

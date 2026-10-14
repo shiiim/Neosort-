@@ -18,6 +18,8 @@ async function refreshStatus() {
 refreshStatus();
 setInterval(refreshStatus, 4000);
 
+const CAT_PREVIEW_LIMIT = 5;
+
 function renderCategoryTable(counts) {
   const wrap = document.getElementById('category-table-wrap');
   const entries = Object.entries(counts);
@@ -25,15 +27,34 @@ function renderCategoryTable(counts) {
     wrap.innerHTML = '<div class="empty-state">No categories captured yet.</div>';
     return;
   }
-  wrap.innerHTML = `<table><thead><tr><th>Category</th><th class="num">Images</th><th></th></tr></thead><tbody>
-    ${entries.map(([name, count]) => `
-      <tr>
-        <td>${name}</td>
-        <td class="num">${count}</td>
-        <td style="text-align:right;"><button class="delete-btn" data-category="${name}">✕</button></td>
-      </tr>
-    `).join('')}
-  </tbody></table>`;
+
+  // Preserve expanded state across refreshes
+  const wasExpanded = wrap.dataset.expanded === 'true';
+  const showAll = wasExpanded || entries.length <= CAT_PREVIEW_LIMIT;
+  const visible = showAll ? entries : entries.slice(-CAT_PREVIEW_LIMIT);   // most recent N
+
+  const tableRows = visible.map(([name, count]) => `
+    <tr>
+      <td>${name}</td>
+      <td class="num">${count}</td>
+      <td style="text-align:right;"><button class="delete-btn" data-category="${name}">✕</button></td>
+    </tr>
+  `).join('');
+
+  const seeAllBtn = entries.length > CAT_PREVIEW_LIMIT
+    ? `<button class="ghost see-all-btn" style="margin-top:8px;width:100%;">
+         ${showAll ? `▲ Collapse (showing all ${entries.length})` : `▼ See All (${entries.length} categories)`}
+       </button>`
+    : '';
+
+  wrap.innerHTML = `
+    <table>
+      <thead><tr><th>Category</th><th class="num">Images</th><th></th></tr></thead>
+      <tbody>${tableRows}</tbody>
+    </table>
+    ${seeAllBtn}
+  `;
+  wrap.dataset.expanded = showAll ? 'true' : 'false';
 
   wrap.querySelectorAll('.delete-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -51,6 +72,15 @@ function renderCategoryTable(counts) {
       }
     });
   });
+
+  const seeAllBtnEl = wrap.querySelector('.see-all-btn');
+  if (seeAllBtnEl) {
+    seeAllBtnEl.addEventListener('click', () => {
+      wrap.dataset.expanded = wrap.dataset.expanded === 'true' ? 'false' : 'true';
+      // Re-render with same data immediately (no network call needed)
+      renderCategoryTable(counts);
+    });
+  }
 }
 
 // ─── Capture from server camera ─────────────────────────────────────────

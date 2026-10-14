@@ -55,7 +55,8 @@ body {
 }
 .led-row { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
 .led { width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 8px var(--red); transition: all .2s; }
-.led.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+.led.on  { background: var(--green); box-shadow: 0 0 8px var(--green); }
+.led.off { background: var(--red);   box-shadow: 0 0 8px var(--red); }
 
 .tabs { display: flex; gap: 4px; margin-bottom: 18px; }
 .tab-btn {
@@ -240,4 +241,95 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
   text-transform: uppercase;
   letter-spacing: 0.06em;
   margin-bottom: 6px;
+}
+
+/* ── Bin assignment panel ── */
+.bin-config-row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.bin-config-row label {
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+input[type=number] {
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 3px;
+  font-family: var(--sans);
+  font-size: 14px;
+}
+input[type=number]:focus { outline: none; border-color: var(--amber); }
+
+.bin-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 14px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.bin-legend-item { display: flex; align-items: center; gap: 4px; }
+.bin-legend-item.reject { color: var(--red); }
+
+/* ── Classify bin badge ── */
+.classify-bin-badge {
+  margin-top: 12px;
+  padding: 8px 14px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  display: inline-block;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text-dim);
+}
+.classify-bin-badge.assigned {
+  border-color: var(--green);
+  color: var(--green);
+  background: rgba(62, 207, 142, 0.08);
+}
+.classify-bin-badge.unassigned {
+  border-color: var(--amber-dim);
+  color: var(--amber);
+}
+
+/* ── Bin 0 Unknown row ── */
+tr.bin-row-unknown td {
+  background: rgba(229, 72, 77, 0.06);
+  border-bottom: 1px solid rgba(229, 72, 77, 0.2);
+}
+.unknown-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  background: rgba(229, 72, 77, 0.15);
+  border: 1px solid var(--red);
+  color: var(--red);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+}
+.bin-fixed-badge {
+  display: inline-block;
+  padding: 6px 12px;
+  background: rgba(229, 72, 77, 0.1);
+  border: 1px solid var(--red);
+  color: var(--red);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: default;
+  user-select: none;
 }

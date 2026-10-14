@@ -15,6 +15,7 @@ import time
 import threading
 
 import pipeline
+import mqtt_bridge
 from camera import CameraStream
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -34,6 +35,11 @@ class ClassifyRequest(BaseModel):
     image: str  # base64 / data URL
 
 
+class BinMapRequest(BaseModel):
+    mapping: dict   # {category: bin_id}
+    num_bins: int   # total number of physical bins
+
+
 # --- Server-side camera ------------------------------------------------------
 
 camera: Optional[CameraStream] = None
@@ -43,6 +49,10 @@ try:
 except RuntimeError as e:
     print(f"Camera error: {e}")
     camera = None
+
+# --- MQTT bridge (starts background connect thread) --------------------------
+
+mqtt_bridge.start(camera_stream=camera)
 
 
 # --- MJPEG video feed (Step 3.3: generator exits cleanly on disconnect) -------
@@ -100,6 +110,34 @@ def dashboard(request: Request):
 @app.get("/api/status")
 def api_status():
     return pipeline.get_status()
+
+
+# --- API: arm control (MQTT) --------------------------------------------------
+
+@app.post("/api/arm/start")
+def api_arm_start():
+    """Publish Start on neosort/arm/control and update bridge state."""
+    ok = mqtt_bridge.publish_control("Start")
+    if not ok:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=503, detail="MQTT broker not connected.")
+    return {"ok": True, "arm_running": True}
+
+
+@app.post("/api/arm/stop")
+def api_arm_stop():
+    """Publish Stop on neosort/arm/control and update bridge state."""
+    ok = mqtt_bridge.publish_control("Stop")
+    if not ok:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=503, detail="MQTT broker not connected.")
+    return {"ok": True, "arm_running": False}
+
+
+@app.get("/api/arm/status")
+def api_arm_status():
+    """Return current MQTT bridge state for the dashboard to poll."""
+    return mqtt_bridge.get_state()
 
 
 @app.get("/api/categories")
@@ -172,6 +210,30 @@ def api_classify(req: ClassifyRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return result
+
+
+# --- API: bin map -------------------------------------------------------------
+
+@app.get("/api/bin_map")
+def api_get_bin_map():
+    """Return current bin map and number of bins."""
+    return pipeline.get_bin_map()
+
+
+@app.put("/api/bin_map")
+def api_set_bin_map(req: BinMapRequest):
+    """
+    Save category-to-bin assignments.
+    Payload: { "mapping": {"plastic": 1, "metal": 2}, "num_bins": 5 }
+    Bin IDs must be 1..num_bins. Bin 0 is reserved for Unknown/reject.
+    """
+    # Convert mapping values to int (JSON numbers come as int already, but be safe)
+    try:
+        mapping = {k: int(v) for k, v in req.mapping.items()}
+        pipeline.set_bin_map(mapping, int(req.num_bins))
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True}
 
 
 # Serve static assets

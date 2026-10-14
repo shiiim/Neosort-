@@ -58,6 +58,22 @@ async function classifyImage(image) {
 
     document.getElementById('classify-gauge').style.width = (data.confidence * 100).toFixed(0) + '%';
     document.getElementById('classify-conf').textContent = (data.confidence * 100).toFixed(0) + '%';
+
+    // Show bin assignment
+    let binEl = document.getElementById('classify-bin');
+    if (!binEl) {
+      binEl = document.createElement('div');
+      binEl.id = 'classify-bin';
+      binEl.className = 'classify-bin-badge';
+      document.getElementById('classify-readout').appendChild(binEl);
+    }
+    if (data.bin_id && data.bin_id > 0) {
+      binEl.textContent = `→ BIN ${data.bin_id}`;
+      binEl.className = 'classify-bin-badge assigned';
+    } else {
+      binEl.textContent = data.is_unknown ? '→ REJECT (BIN 0)' : '→ NOT ASSIGNED';
+      binEl.className = 'classify-bin-badge unassigned';
+    }
   } catch (e) {
     document.getElementById('classify-empty').style.display = 'block';
     document.getElementById('classify-empty').textContent = e.message;

@@ -5,6 +5,8 @@ NeoSort - Pipeline Core
 
 import base64
 import glob
+import json
+import os
 import re
 import threading
 import time
@@ -24,7 +26,9 @@ from feature_extractor import FeatureExtractor
 BASE_DIR = Path(__file__).resolve().parent
 DATASET_DIR = BASE_DIR / "dataset"
 MODEL_PATH = BASE_DIR / "models" / "neosort_knn_model.joblib"
-CONFIDENCE_THRESHOLD = 0.50
+BIN_MAP_PATH = BASE_DIR / "models" / "bin_map.json"
+CONFIDENCE_THRESHOLD = 0.60
+DEFAULT_NUM_BINS = 5
 # Number of augmented variants generated per captured image during training.
 # 5 = 6x effective dataset size  |  0 = augmentation disabled
 N_AUGMENT = 5
@@ -56,6 +60,28 @@ _train_lock  = threading.Lock()       # prevents two simultaneous Train calls
 _train_state: dict = {"status": "idle", "error": None}
                                       # status: idle | running | done | error
 
+# Bin map state
+_bin_map: dict = {}                   # {category: bin_id (int)}
+_bin_count: int = DEFAULT_NUM_BINS    # how many physical bins the robot has
+_bin_map_lock = threading.Lock()
+
+
+def _load_bin_map_from_disk() -> None:
+    """Load bin_map.json into memory at startup (best-effort)."""
+    global _bin_map, _bin_count
+    if BIN_MAP_PATH.exists():
+        try:
+            with open(BIN_MAP_PATH, "r") as f:
+                data = json.load(f)
+            with _bin_map_lock:
+                _bin_map = {k: int(v) for k, v in data.get("map", {}).items()}
+                _bin_count = int(data.get("num_bins", DEFAULT_NUM_BINS))
+        except Exception:
+            pass  # corrupted file — start with defaults
+
+
+_load_bin_map_from_disk()
+
 
 def get_extractor() -> FeatureExtractor:
     """Lazy-load the feature extractor backbone once."""
@@ -63,6 +89,55 @@ def get_extractor() -> FeatureExtractor:
     if _extractor is None:
         _extractor = FeatureExtractor()
     return _extractor
+
+
+# --- Bin map -----------------------------------------------------------------
+
+def get_bin_map() -> dict:
+    """Return current bin map and num_bins config."""
+    with _bin_map_lock:
+        return {"map": dict(_bin_map), "num_bins": _bin_count}
+
+
+def set_bin_map(mapping: dict, num_bins: int) -> None:
+    """
+    Validate and atomically save the bin map.
+
+    Args:
+        mapping:  {category: bin_id}  bin_id must be 1..num_bins
+                  (bin 0 is reserved for Unknown/reject)
+        num_bins: total number of physical bins (>= 1)
+    """
+    global _bin_map, _bin_count
+
+    if not isinstance(num_bins, int) or num_bins < 1:
+        raise ValueError("num_bins must be a positive integer.")
+
+    # Allow multiple categories per bin (user's choice), but reject out-of-range IDs.
+    for cat, bin_id in mapping.items():
+        if not isinstance(bin_id, int) or bin_id < 1 or bin_id > num_bins:
+            raise ValueError(
+                f"bin_id for '{cat}' is {bin_id!r} — must be an integer between 1 and {num_bins}."
+            )
+
+    data = {"map": mapping, "num_bins": num_bins}
+    tmp = BIN_MAP_PATH.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, BIN_MAP_PATH)   # atomic on NTFS + POSIX
+
+    with _bin_map_lock:
+        _bin_map = dict(mapping)
+        _bin_count = num_bins
+
+
+def resolve_bin(label: str) -> int:
+    """
+    Map a predicted label to a bin ID.
+    Returns 0 if the label is Unknown or not assigned.
+    """
+    with _bin_map_lock:
+        return _bin_map.get(label, 0)
 
 
 def _try_load_model_from_disk() -> None:
@@ -383,12 +458,15 @@ def classify(image_b64: str) -> dict:
     confidence = float(similarity * consensus)
 
     is_unknown = confidence < CONFIDENCE_THRESHOLD
+    final_label = "Unknown" if is_unknown else str(pred)
+    bin_id = 0 if is_unknown else resolve_bin(final_label)
     return {
-        "label": "Unknown" if is_unknown else str(pred),
+        "label": final_label,
         "raw_prediction": str(pred),
         "confidence": confidence,
         "is_unknown": is_unknown,
         "threshold": CONFIDENCE_THRESHOLD,
+        "bin_id": bin_id,
     }
 
 

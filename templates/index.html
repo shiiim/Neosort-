@@ -16,8 +16,9 @@
 
   <div class="tabs">
     <button class="tab-btn active" data-tab="capture">01 · CAPTURE</button>
-    <button class="tab-btn" data-tab="train">02 · TRAIN</button>
-    <button class="tab-btn" data-tab="classify">03 · CLASSIFY</button>
+    <button class="tab-btn" data-tab="bins">02 · BINS</button>
+    <button class="tab-btn" data-tab="train">03 · TRAIN</button>
+    <button class="tab-btn" data-tab="classify">04 · CLASSIFY & ARM</button>
   </div>
 
   <!-- CAPTURE -->
@@ -64,10 +65,33 @@
     <div id="train-results"></div>
   </div>
 
-  <!-- CLASSIFY -->
+  <!-- BINS -->
+  <div class="panel" id="panel-bins">
+    <h2>Bin Assignment</h2>
+    <p class="sub">Map each category to a physical bin on the robot. <strong>Bin 0</strong> is permanently reserved for Unknown objects — the arm always drops unrecognised items there.</p>
+
+    <div class="bin-config-row">
+      <label>Number of bins</label>
+      <div style="display:flex;gap:10px;align-items:center;">
+        <input type="number" id="bin-count-input" min="1" max="20" value="5" style="width:80px;margin-bottom:0;" />
+        <button class="ghost" id="btn-apply-bins">Apply</button>
+      </div>
+    </div>
+
+    <div id="bin-assignment-wrap" style="margin-top:20px;"></div>
+
+    <div style="margin-top:18px;">
+      <button class="action" id="btn-save-bin-map">Save Bin Map</button>
+      <span class="log" id="bin-map-log" style="margin-left:14px;display:inline-block;"></span>
+    </div>
+  </div>
+
+  <!-- CLASSIFY & ARM (merged) -->
   <div class="panel" id="panel-classify">
-    <h2>Live Classify</h2>
-    <p class="sub">Classify the current server camera frame, or upload an image. The snapshot below shows the exact image that was classified.</p>
+    <h2>Live Classify & Arm Control</h2>
+    <p class="sub">Classify a frame manually below, or use the arm controls to run the full MQTT sort loop — the arm requests classification automatically when it detects an object.</p>
+
+    <!-- ── Manual Classify ─────────────────────────────────────────── -->
     <div class="row">
       <div class="col">
         <div class="cam-wrap">
@@ -97,6 +121,48 @@
         </div>
       </div>
     </div>
+
+    <!-- ── Divider ─────────────────────────────────────────────────── -->
+    <div style="border-top:1px solid var(--line);margin:28px 0 22px;"></div>
+
+    <!-- ── Arm Control ─────────────────────────────────────────────── -->
+    <h3 style="margin:0 0 6px;font-size:1em;letter-spacing:.06em;color:var(--text-dim);">ARM CONTROL (MQTT)</h3>
+    <p class="sub" style="margin-bottom:18px;">Send <strong>Start</strong> or <strong>Stop</strong> to the arm. While running, the arm publishes <code>classify</code> requests and receives a bin letter (<strong>A – E</strong>) or <strong>UNKNOWN</strong> in reply.</p>
+
+    <div class="row" style="align-items:flex-start;gap:24px;">
+
+      <!-- Left: status LEDs + buttons -->
+      <div class="col">
+        <div class="led-row" style="margin-bottom:12px;">
+          <span class="led" id="led-broker"></span>
+          <span id="led-broker-text">BROKER: CONNECTING …</span>
+        </div>
+        <div class="led-row" style="margin-bottom:20px;">
+          <span class="led" id="led-arm"></span>
+          <span id="led-arm-text">ARM: STOPPED</span>
+        </div>
+        <div style="display:flex;gap:12px;">
+          <button class="action" id="btn-arm-start" style="min-width:100px;">▶ Start</button>
+          <button class="ghost"  id="btn-arm-stop"  style="min-width:100px;">■ Stop</button>
+        </div>
+        <div class="log" id="arm-control-log" style="margin-top:12px;"></div>
+      </div>
+
+      <!-- Right: live stats -->
+      <div class="col">
+        <div class="readout" id="arm-stats" style="display:block;min-height:0;">
+          <div style="margin-bottom:8px;">
+            <span style="opacity:.6;font-size:.85em;">LAST RESULT</span><br>
+            <span id="arm-last-result" style="font-size:1.5em;font-weight:700;letter-spacing:.1em;">—</span>
+          </div>
+          <div>
+            <span style="opacity:.6;font-size:.85em;">TOTAL CLASSIFIED</span><br>
+            <span id="arm-total" style="font-size:1.5em;font-weight:700;">0</span>
+          </div>
+        </div>
+      </div>
+
+    </div>
   </div>
 
 </div>
@@ -106,5 +172,7 @@
 <script src="/static/js/capture.js"></script>
 <script src="/static/js/train.js"></script>
 <script src="/static/js/classify.js"></script>
+<script src="/static/js/binmap.js"></script>
+<script src="/static/js/arm.js"></script>
 </body>
 </html>
