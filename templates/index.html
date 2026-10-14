@@ -1,172 +1,312 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>NeoSort — Pipeline Control</title>
-<link rel="stylesheet" href="/static/css/style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NeoSort — Industrial Robotics Cockpit</title>
+  <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
-<div class="frame">
+<div class="app-shell">
 
-  <div class="topbar">
-    <div class="ident"><strong>NEOSORT</strong> // PIPELINE CONTROL</div>
-    <div class="led-row"><span class="led" id="led-model"></span><span id="led-model-text">MODEL: NOT TRAINED</span></div>
-  </div>
-
-  <div class="tabs">
-    <button class="tab-btn active" data-tab="capture">01 · CAPTURE</button>
-    <button class="tab-btn" data-tab="bins">02 · BINS</button>
-    <button class="tab-btn" data-tab="train">03 · TRAIN</button>
-    <button class="tab-btn" data-tab="classify">04 · CLASSIFY & ARM</button>
-  </div>
-
-  <!-- CAPTURE -->
-  <div class="panel active" id="panel-capture">
-    <h2>Capture Samples</h2>
-    <p class="sub">Live view from the <strong>server camera</strong>. You can also upload images from your device.</p>
-    <div class="row">
-      <div class="col">
-        <div class="cam-wrap">
-          <img id="video-capture" src="/video_feed" class="server-stream" alt="Server camera feed" />
-          <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
-          <div class="cam-corner bl"></div><div class="cam-corner br"></div>
-        </div>
-        <button class="ghost" id="btn-refresh-stream" style="margin-top:8px;">↻ Refresh Stream</button>
-      </div>
-      <div class="col">
-        <label>Category name</label>
-        <input type="text" id="capture-category" placeholder="e.g. aluminium_bracket" list="category-suggestions" />
-        <datalist id="category-suggestions"></datalist>
-
-        <button class="action" id="btn-capture">Capture Server Frame</button>
-
-        <div style="margin-top:18px;">
-          <label style="margin-bottom:4px;">Or upload images</label>
-          <label for="file-upload" class="upload-btn">📁 Choose Files</label>
-          <input type="file" id="file-upload" accept="image/*" multiple />
-          <button class="action" id="btn-upload" style="margin-left:8px;">Upload to Category</button>
-          <div class="log" id="upload-log"></div>
-          <div class="preview-grid" id="preview-grid"></div>
-        </div>
-
-        <div class="log" id="capture-log"></div>
-        <div id="category-table-wrap" style="margin-top:20px;"></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- TRAIN -->
-  <div class="panel" id="panel-train">
-    <h2>Train Classifier</h2>
-    <p class="sub">Re-embeds every captured image through the frozen EfficientNet-B0 extractor and re-fits the KNN classifier. Needs at least 2 categories with 2+ images each.</p>
-    <button class="action" id="btn-train">Train Model</button>
-    <div class="log" id="train-log"></div>
-    <div id="train-results"></div>
-  </div>
-
-  <!-- BINS -->
-  <div class="panel" id="panel-bins">
-    <h2>Bin Assignment</h2>
-    <p class="sub">Map each category to a physical bin on the robot. <strong>Bin 0</strong> is permanently reserved for Unknown objects — the arm always drops unrecognised items there.</p>
-
-    <div class="bin-config-row">
-      <label>Number of bins</label>
-      <div style="display:flex;gap:10px;align-items:center;">
-        <input type="number" id="bin-count-input" min="1" max="20" value="5" style="width:80px;margin-bottom:0;" />
-        <button class="ghost" id="btn-apply-bins">Apply</button>
-      </div>
-    </div>
-
-    <div id="bin-assignment-wrap" style="margin-top:20px;"></div>
-
-    <div style="margin-top:18px;">
-      <button class="action" id="btn-save-bin-map">Save Bin Map</button>
-      <span class="log" id="bin-map-log" style="margin-left:14px;display:inline-block;"></span>
-    </div>
-  </div>
-
-  <!-- CLASSIFY & ARM (merged) -->
-  <div class="panel" id="panel-classify">
-    <h2>Live Classify & Arm Control</h2>
-    <p class="sub">Classify a frame manually below, or use the arm controls to run the full MQTT sort loop — the arm requests classification automatically when it detects an object.</p>
-
-    <!-- ── Manual Classify ─────────────────────────────────────────── -->
-    <div class="row">
-      <div class="col">
-        <div class="cam-wrap">
-          <img id="video-classify" src="/video_feed" class="server-stream" alt="Server camera feed" />
-          <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
-          <div class="cam-corner bl"></div><div class="cam-corner br"></div>
-        </div>
-        <button class="action" id="btn-classify" style="margin-top:14px;">Classify Server Frame</button>
-        <div style="margin-top:14px;">
-          <label for="classify-file-upload" class="upload-btn">📁 Upload Image</label>
-          <input type="file" id="classify-file-upload" accept="image/*" style="display:none;" />
-          <div class="log" id="classify-upload-log"></div>
-        </div>
-      </div>
-      <div class="col">
-        <div class="empty-state" id="classify-empty">No classification yet — capture a frame or upload an image.</div>
-        <div class="readout" id="classify-readout" style="display:none;">
-          <div class="label" id="classify-label">—</div>
-          <div class="gauge-track"><div class="gauge-fill" id="classify-gauge" style="width:0%;"></div></div>
-          <div class="gauge-caption"><span id="classify-conf">0%</span><span>threshold 60%</span></div>
-        </div>
-
-        <!-- Snapshot of classified image -->
-        <div class="snapshot-wrap" id="snapshot-wrap" style="display:none;">
-          <div class="snapshot-caption">Last Classified Image</div>
-          <img id="classify-snapshot" alt="Classified snapshot" />
+  <!-- ── Master Cockpit Header / Global Telemetry ───────────────────────────── -->
+  <header class="cockpit-header">
+    <div class="brand-section">
+      <div class="brand-badge">
+        <div class="brand-logo-icon">NS</div>
+        <div>
+          <span class="brand-name">NEOSORT</span>
+          <span class="brand-sub">VISION-HMI v2.0</span>
         </div>
       </div>
     </div>
 
-    <!-- ── Divider ─────────────────────────────────────────────────── -->
-    <div style="border-top:1px solid var(--line);margin:28px 0 22px;"></div>
-
-    <!-- ── Arm Control ─────────────────────────────────────────────── -->
-    <h3 style="margin:0 0 6px;font-size:1em;letter-spacing:.06em;color:var(--text-dim);">ARM CONTROL (MQTT)</h3>
-    <p class="sub" style="margin-bottom:18px;">Send <strong>Start</strong> or <strong>Stop</strong> to the arm. While running, the arm publishes <code>classify</code> requests and receives a bin letter (<strong>A – E</strong>) or <strong>UNKNOWN</strong> in reply.</p>
-
-    <div class="row" style="align-items:flex-start;gap:24px;">
-
-      <!-- Left: status LEDs + buttons -->
-      <div class="col">
-        <div class="led-row" style="margin-bottom:12px;">
-          <span class="led" id="led-broker"></span>
-          <span id="led-broker-text">BROKER: CONNECTING …</span>
-        </div>
-        <div class="led-row" style="margin-bottom:20px;">
-          <span class="led" id="led-arm"></span>
-          <span id="led-arm-text">ARM: STOPPED</span>
-        </div>
-        <div style="display:flex;gap:12px;">
-          <button class="action" id="btn-arm-start" style="min-width:100px;">▶ Start</button>
-          <button class="ghost"  id="btn-arm-stop"  style="min-width:100px;">■ Stop</button>
-        </div>
-        <div class="log" id="arm-control-log" style="margin-top:12px;"></div>
+    <!-- Live Telemetry Status Badges -->
+    <div class="telemetry-cluster">
+      <div class="telemetry-pill">
+        <span class="led" id="led-model"></span>
+        <span id="led-model-text">MODEL: NOT TRAINED</span>
       </div>
 
-      <!-- Right: live stats -->
-      <div class="col">
-        <div class="readout" id="arm-stats" style="display:block;min-height:0;">
-          <div style="margin-bottom:8px;">
-            <span style="opacity:.6;font-size:.85em;">LAST RESULT</span><br>
-            <span id="arm-last-result" style="font-size:1.5em;font-weight:700;letter-spacing:.1em;">—</span>
+      <div class="telemetry-pill">
+        <span class="led" id="led-broker"></span>
+        <span id="led-broker-text">BROKER: CONNECTING …</span>
+      </div>
+
+      <div class="telemetry-pill">
+        <span class="led" id="led-arm"></span>
+        <span id="led-arm-text">ARM: STOPPED</span>
+      </div>
+    </div>
+
+    <!-- Quick Stats -->
+    <div class="header-stats">
+      <div class="stat-box">
+        <span class="stat-label">Total Sorted</span>
+        <span class="stat-value" id="arm-total">0</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Last Target</span>
+        <span class="stat-value" id="arm-last-result">—</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ── Navigation Rail / Mode Switcher ────────────────────────────────────── -->
+  <nav class="nav-strip">
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="classify">
+        <span class="tab-badge">01</span> LIVE SORT & ARM COCKPIT
+      </button>
+      <button class="tab-btn" data-tab="capture">
+        <span class="tab-badge">02</span> DATASET STUDIO
+      </button>
+      <button class="tab-btn" data-tab="train">
+        <span class="tab-badge">03</span> CLASSIFIER TRAINING
+      </button>
+      <button class="tab-btn" data-tab="bins">
+        <span class="tab-badge">04</span> PHYSICAL BIN MATRIX
+      </button>
+    </div>
+  </nav>
+
+  <!-- ── Main Workspace Body ────────────────────────────────────────────────── -->
+  <main class="cockpit-body">
+
+    <!-- ── PANEL: LIVE CLASSIFY & ARM (Default Primary Mode) ────────────────── -->
+    <div class="panel active" id="panel-classify">
+      <div class="cockpit-grid-2col">
+
+        <!-- Column 1: Live Vision Viewport & Quick Controls -->
+        <div class="cockpit-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2><span>📷</span> Primary Vision Feed</h2>
+              <p class="sub">Real-time object classification and robotic arm pick-and-sort telemetry.</p>
+            </div>
+            <div class="hud-badge live">MJPEG 30 FPS</div>
           </div>
-          <div>
-            <span style="opacity:.6;font-size:.85em;">TOTAL CLASSIFIED</span><br>
-            <span id="arm-total" style="font-size:1.5em;font-weight:700;">0</span>
+
+          <div class="viewport-container">
+            <div class="cam-wrap">
+              <img id="video-classify" src="/video_feed" class="server-stream" alt="Server camera feed" />
+              <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+              <div class="cam-corner bl"></div><div class="cam-corner br"></div>
+              <div class="viewport-reticle"></div>
+              <div class="viewport-overlay-top">
+                <span class="hud-badge">OPTICAL INFERENCE ACTIVE</span>
+                <span class="hud-badge">RESOLUTION: 640×480</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="viewport-controls">
+            <button class="action" id="btn-classify">⚡ Classify Current Frame</button>
+            <label for="classify-file-upload" class="upload-btn">📁 Test Image Upload</label>
+            <input type="file" id="classify-file-upload" accept="image/*" />
+            <span class="log" id="classify-upload-log" style="display:inline-block;margin:0;"></span>
+          </div>
+
+          <!-- Physical Bins Overview Schematic -->
+          <div style="margin-top:24px;border-top:1px solid var(--border-subtle);padding-top:18px;">
+            <label>Physical Sorting Chutes</label>
+            <div class="bins-matrix-grid">
+              <div class="bin-node reject">
+                <div class="bin-number">BIN 0</div>
+                <div class="bin-label">REJECT / UNKNOWN</div>
+              </div>
+              <div class="bin-node">
+                <div class="bin-number">BIN 1</div>
+                <div class="bin-label">SLOT A</div>
+              </div>
+              <div class="bin-node">
+                <div class="bin-number">BIN 2</div>
+                <div class="bin-label">SLOT B</div>
+              </div>
+              <div class="bin-node">
+                <div class="bin-number">BIN 3</div>
+                <div class="bin-label">SLOT C</div>
+              </div>
+              <div class="bin-node">
+                <div class="bin-number">BIN 4</div>
+                <div class="bin-label">SLOT D</div>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
 
+        <!-- Column 2: Inference Telemetry, Inspection & Arm Control -->
+        <div style="display:flex;flex-direction:column;gap:24px;">
+
+          <!-- Inspection Result Card -->
+          <div class="cockpit-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <h2><span>🎯</span> Inference Telemetry</h2>
+                <p class="sub">Real-time classification confidence and bin target lookup.</p>
+              </div>
+            </div>
+
+            <div class="empty-state" id="classify-empty">
+              System ready. Capture a frame or activate the robotic arm to inspect objects.
+            </div>
+
+            <div class="readout" id="classify-readout" style="display:none;">
+              <div class="label" id="classify-label">—</div>
+              <div class="gauge-track">
+                <div class="gauge-fill" id="classify-gauge" style="width:0%;"></div>
+              </div>
+              <div class="gauge-caption">
+                <span>CONFIDENCE: <strong id="classify-conf">0%</strong></span>
+                <span>DECISION THRESHOLD: 60%</span>
+              </div>
+            </div>
+
+            <!-- Classified Snapshot View -->
+            <div class="snapshot-wrap" id="snapshot-wrap" style="display:none;">
+              <div class="snapshot-caption">Captured Inference Snapshot</div>
+              <img id="classify-snapshot" alt="Classified snapshot" />
+            </div>
+          </div>
+
+          <!-- Robotic Arm Control Card -->
+          <div class="cockpit-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <h2><span>🤖</span> 4-DOF Arm Motion Controller</h2>
+                <p class="sub">Autonomous pick-and-sort loop via ESP32 MQTT bridge.</p>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:12px;margin-bottom:14px;">
+              <button class="action btn-success" id="btn-arm-start" style="flex:1;">▶ Start Autonomous Loop</button>
+              <button class="ghost btn-danger"  id="btn-arm-stop"  style="flex:1;">■ Halt Arm (E-Stop)</button>
+            </div>
+
+            <div class="log" id="arm-control-log"></div>
+
+            <div class="readout" id="arm-stats" style="margin-top:14px;padding:14px;text-align:left;display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <div>
+                <span class="stat-label" style="font-size:10px;color:var(--text-dim);font-family:var(--mono);">CURRENT ASSIGNMENT</span>
+                <div style="font-size:18px;font-weight:700;font-family:var(--mono);color:var(--cyan);margin-top:4px;">ACTIVE</div>
+              </div>
+              <div>
+                <span class="stat-label" style="font-size:10px;color:var(--text-dim);font-family:var(--mono);">COMMUNICATION BUS</span>
+                <div style="font-size:18px;font-weight:700;font-family:var(--mono);color:var(--green);margin-top:4px;">MQTT QoS 1</div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+      </div>
     </div>
-  </div>
+
+    <!-- ── PANEL: DATASET STUDIO (Capture & Upload) ─────────────────────────── -->
+    <div class="panel" id="panel-capture">
+      <div class="cockpit-grid-2col">
+
+        <!-- Column 1: Live Frame Grabber Viewport -->
+        <div class="cockpit-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2><span>📸</span> Sample Acquisition</h2>
+              <p class="sub">Grab training frames directly from the inspection camera.</p>
+            </div>
+            <button class="ghost" id="btn-refresh-stream">↻ Refresh Stream</button>
+          </div>
+
+          <div class="viewport-container">
+            <div class="cam-wrap">
+              <img id="video-capture" src="/video_feed" class="server-stream" alt="Server camera feed" />
+              <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+              <div class="cam-corner bl"></div><div class="cam-corner br"></div>
+              <div class="viewport-reticle"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Column 2: Category Annotation & Batch Ingestion -->
+        <div class="cockpit-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2><span>🏷️</span> Category Annotation & Ingestion</h2>
+              <p class="sub">Define target classes and add 10–20 representative sample images.</p>
+            </div>
+          </div>
+
+          <label for="capture-category">Target Category Label</label>
+          <input type="text" id="capture-category" placeholder="e.g. aluminium_bracket, plastic_cap" list="category-suggestions" />
+          <datalist id="category-suggestions"></datalist>
+
+          <button class="action" id="btn-capture" style="width:100%;margin-bottom:18px;">📸 Capture Live Camera Frame</button>
+          <div class="log" id="capture-log"></div>
+
+          <div style="border-top:1px solid var(--border-subtle);margin-top:20px;padding-top:18px;">
+            <label>Batch Upload from Storage</label>
+            <div style="display:flex;gap:12px;align-items:center;">
+              <label for="file-upload" class="upload-btn">📁 Select Images</label>
+              <input type="file" id="file-upload" accept="image/*" multiple />
+              <button class="action" id="btn-upload">Upload to Category</button>
+            </div>
+            <div class="log" id="upload-log"></div>
+            <div class="preview-grid" id="preview-grid"></div>
+          </div>
+
+          <div style="border-top:1px solid var(--border-subtle);margin-top:20px;padding-top:18px;">
+            <label>Current Dataset Distribution</label>
+            <div id="category-table-wrap"></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- ── PANEL: CLASSIFIER TRAINING ───────────────────────────────────────── -->
+    <div class="panel" id="panel-train">
+      <div class="cockpit-card" style="max-width:1100px;margin:0 auto;">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h2><span>🧠</span> KNN Embedding Model Training</h2>
+            <p class="sub">Extracts deep MobileNetV2 embeddings and optimizes KNN decision boundaries locally on the Raspberry Pi 5.</p>
+          </div>
+          <button class="action" id="btn-train">⚡ Train Classifier</button>
+        </div>
+
+        <div class="log" id="train-log"></div>
+        <div id="train-results" style="margin-top:18px;"></div>
+      </div>
+    </div>
+
+    <!-- ── PANEL: BIN MATRIX ────────────────────────────────────────────────── -->
+    <div class="panel" id="panel-bins">
+      <div class="cockpit-card" style="max-width:1100px;margin:0 auto;">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h2><span>📦</span> Physical Chute & Bin Mapping</h2>
+            <p class="sub">Map each recognized object category to physical sorting bins. <strong>Bin 0</strong> is permanently locked as the Reject Chute for unknown or low-confidence objects.</p>
+          </div>
+          <div class="bin-config-row">
+            <label style="margin:0;">Number of Bins:</label>
+            <input type="number" id="bin-count-input" min="1" max="20" value="5" style="width:75px;margin:0;" />
+            <button class="ghost" id="btn-apply-bins">Apply Count</button>
+          </div>
+        </div>
+
+        <div id="bin-assignment-wrap" style="margin-top:16px;"></div>
+
+        <div style="margin-top:22px;display:flex;align-items:center;gap:16px;">
+          <button class="action" id="btn-save-bin-map">💾 Save Bin Configuration</button>
+          <span class="log" id="bin-map-log" style="margin:0;"></span>
+        </div>
+      </div>
+    </div>
+
+  </main>
 
 </div>
 
+<!-- Scripts (100% Unchanged Core Functionality) -->
 <script src="/static/js/api.js"></script>
 <script src="/static/js/tabs.js"></script>
 <script src="/static/js/capture.js"></script>
