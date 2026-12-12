@@ -1,0 +1,617 @@
+/*
+ * NeoSort — FINAL FIRMWARE
+
+ * E-STOP (hard freeze, servos hold):
+ *   • Serial 's' or 'x'
+ *   • BOOT button (GPIO0)
+ *   • Serial 'r' clears it and moves to idle
+ */
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <ESP32Servo.h>
+
+// ── Network ──────────────────────────────────────────────────────────────────
+const char*    WIFI_SSID      = "AAAA";
+const char*    WIFI_PASS      = "shivam.s";
+const char*    MQTT_HOST      = "10.188.171.233";
+const uint16_t MQTT_PORT      = 1883;
+const char*    MQTT_CLIENT_ID = "neosort-arm";
+
+const char* TOPIC_CONTROL = "neosort/arm/control";
+const char* TOPIC_REQUEST = "neosort/arm/request";
+const char* TOPIC_RESULT  = "neosort/arm/result";
+const char* TOPIC_STATUS  = "neosort/arm/status";
+
+const int ESTOP_PIN = 0;
+
+// ── Servos ───────────────────────────────────────────────────────────────────
+enum Joint { BASE, SHOULDER, ELBOW, WRIST_ROT, WRIST_UD, GRIPPER, NUM_JOINTS };
+
+const int SERVO_PINS[NUM_JOINTS] = { 25, 23, 21, 5, 27, 4 };
+const int SERVO_MIN_US = 500;
+const int SERVO_MAX_US = 2500;
+
+Servo servos[NUM_JOINTS];
+
+const char* jointName(int j) {
+  switch (j) {
+    case BASE:      return "BASE";
+    case SHOULDER:  return "SHOULDER";
+    case ELBOW:     return "ELBOW";
+    case WRIST_ROT: return "WRIST_ROT";
+    case WRIST_UD:  return "WRIST_UD";
+    case GRIPPER:   return "GRIPPER";
+  }
+  return "?";
+}
+
+// ── Speeds (+30% vs test sketch) ─────────────────────────────────────────────
+const float SPEED_BASE_DEG_S  = 22.0f;   // was 10
+const float SPEED_ARM_DEG_S   = 16.0f;   // was 12
+const float SPEED_WRIST_DEG_S = 20.0f;   // was 16
+const float SPEED_GRIP_DEG_S  = 30.0f;   // was 24
+
+const uint32_t MIN_MOVE_MS = 400;
+const uint32_t SETTLE_MS   = 200;
+const uint32_t TICK_MS     = 15;
+const uint32_t STEP_TIMEOUT_EXTRA_MS = 5000;
+const uint32_t CLASSIFY_TIMEOUT_MS   = 5000;
+
+float jointSpeed(int j) {
+  switch (j) {
+    case BASE:    return SPEED_BASE_DEG_S;
+    case GRIPPER: return SPEED_GRIP_DEG_S;
+    case WRIST_ROT:
+    case WRIST_UD: return SPEED_WRIST_DEG_S;
+    default:       return SPEED_ARM_DEG_S;
+  }
+}
+
+// ── Poses ────────────────────────────────────────────────────────────────────
+//                            base shld elbow wrRot wrUD grip
+const float POSE_IDLE[NUM_JOINTS] = { 90, 90, 165, 90, 170, 50 };
+
+const float PICK_BASE      = 0;
+const float PICK_SHOULDER  = 40;
+const float PICK_ELBOW     = 161;
+const float PICK_WUD       = 164;
+
+const float GRIP_OPEN      = 50;
+const float GRIP_CLOSED    = 15;
+
+const float CARRY_SHOULDER = 83;
+const float CARRY_ELBOW    = 154;
+const float CARRY_WUD      = 132;
+
+// ── Step tables (identical ordering to test sketch) ──────────────────────────
+struct Step { int joint; float target; const char* label; };
+
+const Step PICK_STEPS[] = {
+  { GRIPPER,  GRIP_OPEN,     "gripper open 50 (skips if already open)" },
+  { WRIST_UD, PICK_WUD,      "wrist UD -> 164 (pick)"   },
+  { ELBOW,    PICK_ELBOW,    "elbow -> 161 (pick)"      },
+  { SHOULDER, PICK_SHOULDER, "shoulder -> 40 (pick)"    },
+  { GRIPPER,  GRIP_CLOSED,   "gripper close 15"         },
+};
+const int PICK_STEP_COUNT = sizeof(PICK_STEPS) / sizeof(PICK_STEPS[0]);
+
+const Step CARRY_STEPS[] = {
+  { ELBOW,    CARRY_ELBOW,   "elbow -> 154 (carry)"     },
+  { SHOULDER, CARRY_SHOULDER,"shoulder -> 83 (carry)"   },
+  { WRIST_UD, CARRY_WUD,     "wrist UD -> 132 (carry)"  },
+};
+const int CARRY_STEP_COUNT = sizeof(CARRY_STEPS) / sizeof(CARRY_STEPS[0]);
+
+const Step PLACE_STEPS[] = {
+  { WRIST_UD, PICK_WUD,      "wrist UD -> 164 (place)"  },
+  { ELBOW,    PICK_ELBOW,    "elbow -> 161 (place)"     },
+  { SHOULDER, PICK_SHOULDER, "shoulder -> 40 (place)"   },
+  { GRIPPER,  GRIP_OPEN,     "gripper open 50 (release)"},
+};
+const int PLACE_STEP_COUNT = sizeof(PLACE_STEPS) / sizeof(PLACE_STEPS[0]);
+
+const Step IDLE_STEPS[] = {
+  { ELBOW,    165,           "elbow -> 165 (idle)"      },
+  { SHOULDER, 90,            "shoulder -> 90 (idle)"    },
+  { WRIST_UD, 170,           "wrist UD -> 170 (idle)"   },
+  { GRIPPER,  GRIP_OPEN,     "gripper stays open (idle)"},
+};
+const int IDLE_STEP_COUNT = sizeof(IDLE_STEPS) / sizeof(IDLE_STEPS[0]);
+
+// ── Motion engine ────────────────────────────────────────────────────────────
+float    curAngle[NUM_JOINTS];
+
+bool     moveActive  = false;
+int      activeJoint = -1;
+float    fromA = 0, toA = 0;
+uint32_t moveStartMs = 0, moveDurMs = 0;
+uint32_t moveEndMs   = 0;
+uint32_t lastTickMs  = 0;
+
+bool     emergencyStopped = false;
+
+void writeServo(int i, float angle) {
+  angle = constrain(angle, 0.0f, 180.0f);
+  int us = SERVO_MIN_US +
+           (int)roundf((angle / 180.0f) * (float)(SERVO_MAX_US - SERVO_MIN_US));
+  servos[i].writeMicroseconds(us);
+}
+
+void startStep(int j, float target) {
+  fromA = curAngle[j];
+  toA   = target;
+
+  float delta = fabsf(toA - fromA);
+  if (delta < 0.5f) {
+    curAngle[j] = toA;
+    writeServo(j, toA);
+    moveActive = false;
+    moveEndMs  = millis();
+    Serial.printf("[STEP] %-8s already at %.0f — skipped\n", jointName(j), toA);
+    return;
+  }
+
+  float    spd = jointSpeed(j);
+  uint32_t dur = (uint32_t)(delta / spd * 1000.0f);
+  if (dur < MIN_MOVE_MS) dur = MIN_MOVE_MS;
+
+  activeJoint = j;
+  moveStartMs = millis();
+  moveDurMs   = dur;
+  moveActive  = true;
+
+  Serial.printf("[STEP] %-8s %.1f -> %.0f  (%.1f deg, %lus)\n",
+                jointName(j), fromA, toA, delta, (unsigned long)(dur / 1000));
+}
+
+void updateMotion() {
+  if (!moveActive || emergencyStopped) return;
+
+  uint32_t now = millis();
+  if (now - lastTickMs < TICK_MS) return;
+  lastTickMs = now;
+
+  float t = (float)(now - moveStartMs) / (float)moveDurMs;
+  bool  finished = false;
+  if (t >= 1.0f) { t = 1.0f; finished = true; }
+
+  // Cubic ease-in-out: s(t) = t²(3 − 2t)
+  //  • zero velocity at t=0 and t=1 (smooth start/end)
+  //  • peak velocity = 1.5× average (softer than quintic 1.875×)
+  //  • ramps up ~2× faster than quintic → shorter "dead time" at start
+  float s = t * t * (3.0f - 2.0f * t);
+
+  curAngle[activeJoint] = fromA + (toA - fromA) * s;
+  writeServo(activeJoint, curAngle[activeJoint]);
+
+  if (finished) {
+    curAngle[activeJoint] = toA;
+    writeServo(activeJoint, toA);
+    moveActive = false;
+    moveEndMs  = millis();
+    Serial.printf("[STEP] %-8s done\n", jointName(activeJoint));
+  }
+}
+
+void checkStepTimeout() {
+  if (!moveActive || emergencyStopped) return;
+  if (millis() - moveStartMs > moveDurMs + STEP_TIMEOUT_EXTRA_MS) {
+    Serial.println("[ESTOP] step timeout — servo not completing");
+    emergencyStopped = true;
+    moveActive = false;
+  }
+}
+
+// ── MQTT client ──────────────────────────────────────────────────────────────
+WiFiClient   wifiClient;
+PubSubClient mqtt(wifiClient);
+uint32_t     lastMqttTryMs = 0;
+
+// ── State machine ────────────────────────────────────────────────────────────
+enum Phase {
+  PH_IDLE,
+  PH_REQUEST,
+  PH_WAIT_RESULT,
+  PH_PICK_BASE,
+  PH_PICK,
+  PH_CARRY,
+  PH_BASE_BIN,
+  PH_PLACE,
+  PH_IDLE_AFTER,
+  PH_STOP_IDLE,
+};
+
+Phase    phase        = PH_IDLE;
+uint32_t phaseStartMs = 0;
+int      stepIndex    = 0;
+bool     running      = false;
+bool     pendingStart = false;
+float    binBase      = 180;
+
+const char* phaseName(int p) {
+  switch (p) {
+    case PH_IDLE:        return "IDLE";
+    case PH_REQUEST:     return "REQUEST";
+    case PH_WAIT_RESULT: return "WAIT_RESULT";
+    case PH_PICK_BASE:   return "PICK_BASE";
+    case PH_PICK:        return "PICK";
+    case PH_CARRY:       return "CARRY";
+    case PH_BASE_BIN:    return "BASE_BIN";
+    case PH_PLACE:       return "PLACE";
+    case PH_IDLE_AFTER:  return "IDLE_AFTER";
+    case PH_STOP_IDLE:   return "STOP_IDLE";
+  }
+  return "?";
+}
+
+// NOTE: parameter is int, cast to Phase inside — avoids Arduino's
+// auto-generated prototype being placed above the enum declaration.
+void enterPhase(int p) {
+  phase        = (Phase)p;
+  phaseStartMs = millis();
+  stepIndex    = 0;
+
+  Serial.printf("[PHASE] %s\n", phaseName(p));
+
+  switch (p) {
+    case PH_REQUEST: {
+      if (mqtt.connected()) {
+        bool ok = mqtt.publish(TOPIC_REQUEST, "classify");
+        Serial.printf("[MQTT] -> classify %s\n", ok ? "ok" : "FAILED");
+      } else {
+        Serial.println("[MQTT] not connected — classify skipped (will time out)");
+      }
+      phase        = PH_WAIT_RESULT;
+      phaseStartMs = millis();
+      break;
+    }
+    case PH_PICK_BASE:
+      startStep(BASE, PICK_BASE);
+      break;
+    case PH_PICK:
+      startStep(PICK_STEPS[0].joint, PICK_STEPS[0].target);
+      stepIndex = 1;
+      break;
+    case PH_CARRY:
+      startStep(CARRY_STEPS[0].joint, CARRY_STEPS[0].target);
+      stepIndex = 1;
+      break;
+    case PH_BASE_BIN:
+      startStep(BASE, binBase);
+      break;
+    case PH_PLACE:
+      startStep(PLACE_STEPS[0].joint, PLACE_STEPS[0].target);
+      stepIndex = 1;
+      break;
+    case PH_IDLE_AFTER:
+    case PH_STOP_IDLE:
+      startStep(IDLE_STEPS[0].joint, IDLE_STEPS[0].target);
+      stepIndex = 1;
+      break;
+    case PH_IDLE:
+    case PH_WAIT_RESULT:
+      break;
+  }
+}
+
+void finishIdleSequence() {
+  if (pendingStart) {
+    pendingStart = false;
+    running = true;
+    enterPhase(PH_REQUEST);          // queued start → begin immediately
+  } else if (running) {
+    enterPhase(PH_REQUEST);          // cycle finished → next cycle immediately
+  } else {
+    enterPhase(PH_IDLE);
+  }
+}
+
+// ── MQTT message handlers ────────────────────────────────────────────────────
+float binToAngle(const String& r) {
+  String u = r; u.toUpperCase();
+  if (u == "A") return 30;
+  if (u == "B") return 60;
+  if (u == "C") return 90;
+  if (u == "D") return 120;
+  if (u == "E") return 150;
+  return 180;
+}
+
+void handleStart() {
+  if (emergencyStopped) {
+    Serial.println("[CTRL] start ignored — e-stop active (type 'r' to clear)");
+    return;
+  }
+  if (running) {
+    Serial.println("[CTRL] start ignored — already running");
+    return;
+  }
+  if (phase == PH_IDLE) {
+    running = true;
+    Serial.println("[CTRL] start — beginning cycle");
+    enterPhase(PH_REQUEST);
+  } else {
+    pendingStart = true;
+    Serial.println("[CTRL] start queued — will begin after arm returns to idle");
+  }
+}
+
+void handleStop() {
+  running = false;
+  pendingStart = false;
+
+  if (phase == PH_IDLE || phase == PH_STOP_IDLE) {
+    Serial.println("[CTRL] stop — already idle");
+    return;
+  }
+  Serial.println("[CTRL] stop — aborting to idle (base unchanged)");
+  enterPhase(PH_STOP_IDLE);
+}
+
+void handleResult(String msg) {
+  if (phase != PH_WAIT_RESULT) {
+    Serial.printf("[MQTT] result '%s' ignored (phase=%s)\n",
+                  msg.c_str(), phaseName(phase));
+    return;
+  }
+  msg.trim();
+  binBase = binToAngle(msg);
+  Serial.printf("[MQTT] result '%s' -> binBase %.0f\n", msg.c_str(), binBase);
+  enterPhase(PH_PICK_BASE);
+}
+
+void onMqttMessage(char* topic, byte* payload, unsigned int len) {
+  String msg;
+  for (unsigned int i = 0; i < len; i++) msg += (char)payload[i];
+  msg.trim();
+  Serial.printf("[MQTT] <- %s: %s\n", topic, msg.c_str());
+
+  if (strcmp(topic, TOPIC_CONTROL) == 0) {
+    String m = msg; m.toLowerCase();
+    if (m == "start")      handleStart();
+    else if (m == "stop")  handleStop();
+    else if (m == "look")  Serial.println("[CTRL] look ignored in final firmware");
+    else                   Serial.printf("[CTRL] unknown control '%s'\n", m.c_str());
+  } else if (strcmp(topic, TOPIC_RESULT) == 0) {
+    handleResult(msg);
+  }
+}
+
+void serviceMqtt() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  if (!mqtt.connected()) {
+    if (millis() - lastMqttTryMs < 3000) return;
+    lastMqttTryMs = millis();
+    Serial.printf("[MQTT] connecting to %s:%u ...\n", MQTT_HOST, MQTT_PORT);
+    if (mqtt.connect(MQTT_CLIENT_ID, TOPIC_STATUS, 1, true, "offline")) {
+      mqtt.publish(TOPIC_STATUS, "online", true);
+      mqtt.subscribe(TOPIC_CONTROL, 1);
+      mqtt.subscribe(TOPIC_RESULT, 1);
+      Serial.println("[MQTT] connected, subscribed (control, result), LWT set");
+    } else {
+      Serial.printf("[MQTT] connect failed, state=%d\n", mqtt.state());
+    }
+    return;
+  }
+  mqtt.loop();
+}
+
+// ── Stop inputs ──────────────────────────────────────────────────────────────
+uint32_t btnLowSince = 0;
+
+void checkStopInputs() {
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == 's' || c == 'S' || c == 'x' || c == 'X') {
+      if (!emergencyStopped) {
+        emergencyStopped = true;
+        moveActive = false;
+        Serial.println("\n[ESTOP] serial stop — servos frozen");
+        Serial.println("[ESTOP] type 'r' to clear and move to idle");
+      }
+    } else if (c == 'r' || c == 'R') {
+      if (emergencyStopped) {
+        emergencyStopped = false;
+        running = false;
+        pendingStart = false;
+        Serial.println("[CMD] e-stop cleared — moving to idle (base unchanged)");
+        enterPhase(PH_STOP_IDLE);
+      } else {
+        Serial.println("[CMD] 'r' ignored — not in e-stop");
+      }
+    }
+  }
+
+  if (ESTOP_PIN >= 0) {
+    if (digitalRead(ESTOP_PIN) == LOW) {
+      if (btnLowSince == 0) btnLowSince = millis();
+      if (millis() - btnLowSince > 30 && !emergencyStopped) {
+        emergencyStopped = true;
+        moveActive = false;
+        Serial.println("\n[ESTOP] button pressed — servos frozen");
+      }
+    } else {
+      btnLowSince = 0;
+    }
+  }
+}
+
+// ── Sequence runner ──────────────────────────────────────────────────────────
+void runSequence() {
+  if (emergencyStopped) return;
+
+  uint32_t now = millis();
+  bool stepDone = !moveActive && (now - moveEndMs >= SETTLE_MS);
+
+  switch (phase) {
+    case PH_IDLE:
+      break;
+
+    case PH_WAIT_RESULT:
+      if (now - phaseStartMs >= CLASSIFY_TIMEOUT_MS) {
+        Serial.println("[MQTT] classify timeout -> unknown (bin 180)");
+        binBase = 180;
+        enterPhase(PH_PICK_BASE);
+      }
+      break;
+
+    case PH_PICK_BASE:
+      if (stepDone) enterPhase(PH_PICK);
+      break;
+
+    case PH_PICK:
+      if (stepDone) {
+        if (stepIndex < PICK_STEP_COUNT) {
+          startStep(PICK_STEPS[stepIndex].joint, PICK_STEPS[stepIndex].target);
+          stepIndex++;
+        } else {
+          enterPhase(PH_CARRY);
+        }
+      }
+      break;
+
+    case PH_CARRY:
+      if (stepDone) {
+        if (stepIndex < CARRY_STEP_COUNT) {
+          startStep(CARRY_STEPS[stepIndex].joint, CARRY_STEPS[stepIndex].target);
+          stepIndex++;
+        } else {
+          enterPhase(PH_BASE_BIN);
+        }
+      }
+      break;
+
+    case PH_BASE_BIN:
+      if (stepDone) enterPhase(PH_PLACE);
+      break;
+
+    case PH_PLACE:
+      if (stepDone) {
+        if (stepIndex < PLACE_STEP_COUNT) {
+          startStep(PLACE_STEPS[stepIndex].joint, PLACE_STEPS[stepIndex].target);
+          stepIndex++;
+        } else {
+          enterPhase(PH_IDLE_AFTER);
+        }
+      }
+      break;
+
+    case PH_IDLE_AFTER:
+      if (stepDone) {
+        if (stepIndex < IDLE_STEP_COUNT) {
+          startStep(IDLE_STEPS[stepIndex].joint, IDLE_STEPS[stepIndex].target);
+          stepIndex++;
+        } else {
+          finishIdleSequence();
+        }
+      }
+      break;
+
+    case PH_STOP_IDLE:
+      if (stepDone) {
+        if (stepIndex < IDLE_STEP_COUNT) {
+          startStep(IDLE_STEPS[stepIndex].joint, IDLE_STEPS[stepIndex].target);
+          stepIndex++;
+        } else {
+          finishIdleSequence();
+        }
+      }
+      break;
+
+    case PH_REQUEST:
+      break;   // handled immediately inside enterPhase()
+  }
+}
+
+// ── Setup ────────────────────────────────────────────────────────────────────
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+
+  if (ESTOP_PIN >= 0) pinMode(ESTOP_PIN, INPUT_PULLUP);
+
+  ESP32PWM::allocateTimer(0);
+  ESP32PWM::allocateTimer(1);
+  ESP32PWM::allocateTimer(2);
+  ESP32PWM::allocateTimer(3);
+
+  for (int i = 0; i < NUM_JOINTS; i++) {
+    servos[i].setPeriodHertz(50);
+    servos[i].attach(SERVO_PINS[i], SERVO_MIN_US, SERVO_MAX_US);
+    curAngle[i] = POSE_IDLE[i];
+    writeServo(i, curAngle[i]);
+  }
+  moveEndMs = millis() - SETTLE_MS - 1;
+
+  Serial.println();
+  Serial.println("==================================================");
+  Serial.println(" NeoSort — FINAL FIRMWARE");
+  Serial.println(" topics:");
+  Serial.println("   neosort/arm/control  <- start / stop");
+  Serial.println("   neosort/arm/request  -> classify");
+  Serial.println("   neosort/arm/result   <- A/B/C/D/E/unknown");
+  Serial.println("   neosort/arm/status   LWT: online/offline");
+  Serial.println(" Serial: 's'/'x' = E-STOP  'r' = clear + idle");
+  Serial.println("==================================================");
+  Serial.printf(" speeds deg/s: base %.0f  arm %.0f  wrist %.0f  grip %.0f\n",
+                SPEED_BASE_DEG_S, SPEED_ARM_DEG_S,
+                SPEED_WRIST_DEG_S, SPEED_GRIP_DEG_S);
+  Serial.printf(" idle pose: base %.0f shld %.0f elbow %.0f wrUD %.0f grip %.0f (open)\n",
+                POSE_IDLE[BASE], POSE_IDLE[SHOULDER], POSE_IDLE[ELBOW],
+                POSE_IDLE[WRIST_UD], POSE_IDLE[GRIPPER]);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("[WiFi] connecting to %s", WIFI_SSID);
+  uint32_t wifiStart = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 10000) {
+    delay(300);
+    Serial.print(".");
+  }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("[WiFi] IP = "); Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("[WiFi] not connected — will retry in loop()");
+  }
+
+  mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  mqtt.setCallback(onMqttMessage);
+  mqtt.setKeepAlive(30);
+  mqtt.setSocketTimeout(5);
+
+  enterPhase(PH_IDLE);
+  Serial.println("[SEQ] idle — waiting for 'start' on neosort/arm/control");
+}
+
+// ── Loop ─────────────────────────────────────────────────────────────────────
+void loop() {
+  static uint32_t lastWifiTryMs = 0;
+  if (WiFi.status() != WL_CONNECTED && millis() - lastWifiTryMs > 5000) {
+    lastWifiTryMs = millis();
+    Serial.println("[WiFi] reconnecting ...");
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+  }
+
+  checkStopInputs();
+  serviceMqtt();
+  updateMotion();
+  checkStepTimeout();
+  runSequence();
+
+  static uint32_t lastStatusMs = 0;
+  if (millis() - lastStatusMs > 5000) {
+    lastStatusMs = millis();
+    Serial.printf("[HB] up=%lus WiFi=%d MQTT=%d phase=%s step=%d estop=%d "
+                  "angles: %.0f %.0f %.0f %.0f %.0f %.0f\n",
+                  millis() / 1000,
+                  (int)WiFi.status(),
+                  (int)mqtt.connected(),
+                  phaseName(phase), stepIndex, (int)emergencyStopped,
+                  curAngle[BASE], curAngle[SHOULDER], curAngle[ELBOW],
+                  curAngle[WRIST_ROT], curAngle[WRIST_UD], curAngle[GRIPPER]);
+  }
+}

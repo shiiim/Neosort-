@@ -17,7 +17,9 @@ To switch between models, change TFLITE_MODEL to one of:
 Run scripts/convert_model.py once on Windows to generate both .tflite files.
 """
 
+from importlib import import_module
 from pathlib import Path
+import threading
 
 import cv2
 import numpy as np
@@ -36,20 +38,29 @@ MODEL_PATH  = MODELS_DIR / TFLITE_MODEL
 def _load_interpreter(model_path: Path):
     """
     Load a TFLite interpreter.
-    - On Raspberry Pi: uses tflite-runtime (lightweight, ~2 MB install).
-    - On Windows dev: uses tensorflow.lite (bundled with full TF install).
-    The public API is identical between the two.
+    Tries in order:
+    - tflite_runtime (Raspberry Pi)
+    - ai_edge_litert (LiteRT runtime, supports Python 3.14 on Windows/Linux)
+    - tensorflow.lite (fallback when full TensorFlow is installed)
     """
-    try:
-        # Load the optional Raspberry Pi dependency dynamically so static
-        # analyzers do not flag it when it is unavailable on development PCs.
-        from importlib import import_module
-        tflite = import_module("tflite_runtime.interpreter")
-        interpreter = tflite.Interpreter(model_path=str(model_path))
-    except ImportError:
-        # Fall back to TensorFlow's built-in TFLite (dev machine)
-        import tensorflow as tf
-        interpreter = tf.lite.Interpreter(model_path=str(model_path))
+    interpreter = None
+    for module_name in ("tflite_runtime.interpreter", "ai_edge_litert.interpreter"):
+        try:
+            mod = import_module(module_name)
+            interpreter = mod.Interpreter(model_path=str(model_path))
+            break
+        except ImportError:
+            continue
+
+    if interpreter is None:
+        try:
+            import tensorflow as tf
+            interpreter = tf.lite.Interpreter(model_path=str(model_path))
+        except ImportError as exc:
+            raise RuntimeError(
+                "No TFLite runtime available. Install 'ai-edge-litert', "
+                "'tflite-runtime', or 'tensorflow'."
+            ) from exc
 
     interpreter.allocate_tensors()
     return interpreter
@@ -75,6 +86,7 @@ class FeatureExtractor:
                 f"then copy the .tflite file to the models/ folder."
             )
 
+        self._lock = threading.Lock()
         self._interpreter = _load_interpreter(MODEL_PATH)
         self._input_details  = self._interpreter.get_input_details()
         self._output_details = self._interpreter.get_output_details()
@@ -114,9 +126,10 @@ class FeatureExtractor:
         # (normalization is already baked into the TFLite model)
         img = np.expand_dims(rgb.astype(np.float32), axis=0)
 
-        self._interpreter.set_tensor(self._input_details[0]["index"], img)
-        self._interpreter.invoke()
-        embedding = self._interpreter.get_tensor(self._output_details[0]["index"])
+        with self._lock:
+            self._interpreter.set_tensor(self._input_details[0]["index"], img)
+            self._interpreter.invoke()
+            embedding = self._interpreter.get_tensor(self._output_details[0]["index"]).copy()
 
         return embedding.flatten().astype(np.float32)   # (1280,)
 

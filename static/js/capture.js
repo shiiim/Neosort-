@@ -7,8 +7,8 @@ async function refreshStatus() {
     const ledText = document.getElementById('led-model-text');
     led.classList.toggle('on', data.model_loaded);
     ledText.textContent = data.model_loaded
-      ? `MODEL: TRAINED (${data.categories_trained.length} CATEGORIES)`
-      : 'MODEL: NOT TRAINED';
+      ? `SYSTEM: READY (${data.categories_trained.length} ITEMS)`
+      : 'SYSTEM: NOT TRAINED';
     renderCategoryTable(data.dataset_categories);
 
     const datalist = document.getElementById('category-suggestions');
@@ -24,7 +24,7 @@ function renderCategoryTable(counts) {
   const wrap = document.getElementById('category-table-wrap');
   const entries = Object.entries(counts);
   if (entries.length === 0) {
-    wrap.innerHTML = '<div class="empty-state">No categories captured yet.</div>';
+    wrap.innerHTML = '<div class="empty-state">No items saved yet.</div>';
     return;
   }
 
@@ -49,7 +49,7 @@ function renderCategoryTable(counts) {
 
   wrap.innerHTML = `
     <table>
-      <thead><tr><th>Category</th><th class="num">Images</th><th></th></tr></thead>
+      <thead><tr><th>Item Name</th><th class="num">Photos</th><th></th></tr></thead>
       <tbody>${tableRows}</tbody>
     </table>
     ${seeAllBtn}
@@ -87,7 +87,7 @@ function renderCategoryTable(counts) {
 document.getElementById('btn-capture').addEventListener('click', async () => {
   const category = document.getElementById('capture-category').value.trim();
   const log = document.getElementById('capture-log');
-  if (!category) { log.textContent = 'Enter a category name first.'; log.className = 'log err'; return; }
+  if (!category) { log.textContent = 'Enter an item name first.'; log.className = 'log err'; return; }
 
   try {
     const frameRes = await fetch('/api/capture_server_frame', { method: 'POST' });
@@ -105,10 +105,9 @@ document.getElementById('btn-capture').addEventListener('click', async () => {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Capture failed');
-    log.textContent = `Saved. ${category}: ${data.count} image(s) total.`;
+    log.textContent = `Saved. ${category}: ${data.count} photo(s) total.`;
     log.className = 'log ok';
     refreshStatus();
-    refreshStream('video-capture');
   } catch (e) {
     log.textContent = e.message;
     log.className = 'log err';
@@ -144,14 +143,13 @@ fileInput.addEventListener('change', () => {
     item.appendChild(removeBtn);
     previewGrid.appendChild(item);
   }
-  refreshStream('video-capture');
 });
 
 document.getElementById('btn-upload').addEventListener('click', async () => {
   const category = document.getElementById('capture-category').value.trim();
   const log = document.getElementById('upload-log');
-  if (!category) { log.textContent = 'Enter a category name first.'; log.className = 'log err'; return; }
-  if (selectedFiles.length === 0) { log.textContent = 'Select at least one image.'; log.className = 'log err'; return; }
+  if (!category) { log.textContent = 'Enter an item name first.'; log.className = 'log err'; return; }
+  if (selectedFiles.length === 0) { log.textContent = 'Select at least one photo.'; log.className = 'log err'; return; }
 
   log.textContent = `Uploading 0/${selectedFiles.length}...`;
   log.className = 'log';
@@ -185,5 +183,4 @@ document.getElementById('btn-upload').addEventListener('click', async () => {
   previewGrid.innerHTML = '';
   selectedFiles.length = 0;
   fileInput.value = '';
-  refreshStream('video-capture');
 });

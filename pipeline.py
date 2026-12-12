@@ -1,11 +1,22 @@
 """
 NeoSort - Pipeline Core
 
+Training pipeline:
+  • Extracts frozen-CNN embeddings from every captured image.
+  • Trains a KNN classifier on augmented embeddings for production use.
+  • Reports leak-free accuracy via StratifiedKFold cross-validation on the
+    RAW (unaugmented) embeddings.
+
+Classification path (called by mqtt_bridge when the arm asks for a label):
+  • Grabs a frame → extracts embedding → scales → L2 normalize →
+    KNN predict → confidence = similarity * neighbor consensus →
+    bin_id via bin_map (0 = Unknown/reject).
 """
 
 import base64
 import glob
 import json
+import logging
 import os
 import re
 import threading
@@ -17,11 +28,13 @@ import cv2
 import joblib
 import numpy as np
 from sklearn.metrics import accuracy_score, classification_report
-from sklearn.model_selection import StratifiedKFold, cross_val_predict, train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_predict
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import StandardScaler, normalize
 
 from feature_extractor import FeatureExtractor
+
+log = logging.getLogger("neosort.pipeline")
 
 BASE_DIR = Path(__file__).resolve().parent
 DATASET_DIR = BASE_DIR / "dataset"
@@ -35,18 +48,19 @@ N_AUGMENT = 5
 
 DATASET_DIR.mkdir(exist_ok=True)
 
-_CATEGORY_RE = re.compile(r'^[A-Za-z0-9_\-]+$')
+_CATEGORY_RE = re.compile(r'^[A-Za-z0-9 _\-]+$')
 
 
 def _validate_category_name(name: str) -> None:
     """Reject category names that could escape the dataset/ directory."""
-    if not name:
-        raise ValueError("Category name cannot be empty.")
+    if not name or not name.strip():
+        raise ValueError("Item name cannot be empty.")
     if not _CATEGORY_RE.match(name):
         raise ValueError(
-            f"Invalid category name '{name}'. "
-            "Use only letters, numbers, underscores, or hyphens."
+            f"Invalid item name '{name}'. "
+            "Use only letters, numbers, spaces, underscores, or hyphens."
         )
+
 
 # --- In-memory state -------------------------------------------------------
 
@@ -55,8 +69,8 @@ _model_bundle: Optional[dict] = None  # {"knn", "scaler", "categories", "last_re
 _model_lock = threading.Lock()        # guards all reads/writes to _model_bundle
 _last_train_report: Optional[dict] = None
 
-# Training background-task state (Step 3.1)
-_train_lock  = threading.Lock()       # prevents two simultaneous Train calls
+# Training background-task state
+_train_lock = threading.Lock()        # prevents two simultaneous Train calls
 _train_state: dict = {"status": "idle", "error": None}
                                       # status: idle | running | done | error
 
@@ -76,8 +90,8 @@ def _load_bin_map_from_disk() -> None:
             with _bin_map_lock:
                 _bin_map = {k: int(v) for k, v in data.get("map", {}).items()}
                 _bin_count = int(data.get("num_bins", DEFAULT_NUM_BINS))
-        except Exception:
-            pass  # corrupted file — start with defaults
+        except Exception as e:
+            log.warning(f"[Pipeline] Could not load bin_map.json: {e}")
 
 
 _load_bin_map_from_disk()
@@ -87,7 +101,9 @@ def get_extractor() -> FeatureExtractor:
     """Lazy-load the feature extractor backbone once."""
     global _extractor
     if _extractor is None:
+        log.info("[Pipeline] Loading feature extractor ...")
         _extractor = FeatureExtractor()
+        log.info("[Pipeline] Feature extractor ready.")
     return _extractor
 
 
@@ -141,13 +157,26 @@ def resolve_bin(label: str) -> int:
 
 
 def _try_load_model_from_disk() -> None:
+    """
+    Load the persisted model bundle into memory if we don't have one yet.
+    Safe against a corrupted model file — logs and moves on.
+    """
     global _model_bundle, _last_train_report
     with _model_lock:
-        if _model_bundle is None and MODEL_PATH.exists():
-            _model_bundle = joblib.load(MODEL_PATH)
-            # Restore report from bundle if it was persisted (new format)
-            if _last_train_report is None:
-                _last_train_report = _model_bundle.get("last_report")
+        if _model_bundle is not None:
+            return
+        if not MODEL_PATH.exists():
+            return
+        try:
+            bundle = joblib.load(MODEL_PATH)
+        except Exception as e:
+            log.error(f"[Pipeline] Failed to load model from {MODEL_PATH}: {e}")
+            return
+        _model_bundle = bundle
+        if _last_train_report is None:
+            _last_train_report = bundle.get("last_report")
+        log.info(f"[Pipeline] Loaded model from disk "
+                 f"(categories={bundle.get('categories')}).")
 
 
 # --- Image decoding ----------------------------------------------------------
@@ -218,8 +247,6 @@ def _augment_image(img: np.ndarray) -> list:
       2. Rotation -15°
       3. Brightness +40 (lighter)
       4. Brightness -40 (darker)
-
-    If N_AUGMENT < len(variants), only the first N_AUGMENT are returned.
     """
     h, w = img.shape[:2]
     cx, cy = w // 2, h // 2
@@ -239,10 +266,10 @@ def _augment_image(img: np.ndarray) -> list:
     variants.append(cv2.warpAffine(img, M_neg, (w, h),
                                    borderMode=cv2.BORDER_REFLECT))
 
-    # 3 — brighter (+40 to every pixel, clamp to 255)
+    # 3 — brighter (+40)
     variants.append(np.clip(img.astype(np.int16) + 40, 0, 255).astype(np.uint8))
 
-    # 4 — darker (-40 from every pixel, clamp to 0)
+    # 4 — darker (-40)
     variants.append(np.clip(img.astype(np.int16) - 40, 0, 255).astype(np.uint8))
 
     return variants[:N_AUGMENT]
@@ -266,15 +293,13 @@ def _load_embeddings(augment: bool = True):
     counts = {}
     for category in categories:
         image_paths = glob.glob(str(DATASET_DIR / category / "*.jpg"))
-        counts[category] = len(image_paths)   # raw count — honest number for dashboard
+        counts[category] = len(image_paths)
         for path in image_paths:
             img = cv2.imread(path)
             if img is None:
                 continue
-            # Original image
             X.append(extractor.extract(img))
             y.append(category)
-            # Augmented variants — only when requested (never during CV, never inference)
             if augment and N_AUGMENT > 0:
                 for aug_img in _augment_image(img):
                     X.append(extractor.extract(aug_img))
@@ -286,11 +311,14 @@ def _load_embeddings(augment: bool = True):
 def train() -> dict:
     """
     Training pipeline:
-      1. Load RAW embeddings (no augmentation) → cross-validate for honest accuracy report
-      2. Load AUGMENTED embeddings → fit final production KNN on all data
-      3. Save bundle to disk and swap into memory
+      1. Load RAW embeddings (no augmentation) → cross-validate for honest accuracy.
+      2. Load AUGMENTED embeddings → fit final production KNN on all data.
+      3. Save bundle to disk and swap into memory.
     """
     global _model_bundle, _last_train_report
+
+    log.info("[Pipeline] Training started.")
+    t0 = time.time()
 
     # ── Step 1: raw embeddings for leak-free cross-validation ─────────────────
     X_raw, y_raw, categories, counts = _load_embeddings(augment=False)
@@ -302,25 +330,19 @@ def train() -> dict:
             f"Counts: {counts}"
         )
 
-    # ── Step 1.3: adaptive k ──────────────────────────────────────────────────
+    # ── Adaptive k ────────────────────────────────────────────────────────────
     k_cap = 3 if min_class_count < 30 else 5
     k = min(k_cap, len(X_raw))
+    # Must not exceed (min_class_count - 1) so each CV training fold has
+    # enough samples per class to satisfy KNN's neighbor count.
+    k = min(k, max(1, min_class_count - 1))
     if k % 2 == 0:
         k = max(1, k - 1)
 
-    # ── Step 1.6: cross-validation on raw embeddings (no leakage) ─────────────
-    # n_splits capped at min_class_count so each fold always has at least 1 sample
-    # per class. Floor at 2 (already guaranteed by the check above).
+    # ── Cross-validation on raw embeddings ────────────────────────────────────
     n_splits = min(5, min_class_count)
     cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
 
-    # Scaler + normalize must be applied inside CV to avoid test-set leakage.
-    # We build a pipeline-compatible scaler-then-normalize step manually since
-    # sklearn Pipeline doesn't have a normalize step. We use cross_val_predict
-    # with a pre-scaled array and rely on the fact that StandardScaler fitted
-    # on train folds will be very close across folds for frozen CNN embeddings
-    # (the embedding distribution is stable). This is the standard approach for
-    # frozen-backbone KNN evaluation in the literature.
     scaler_cv = StandardScaler()
     X_raw_scaled = normalize(scaler_cv.fit_transform(X_raw), norm="l2")
 
@@ -339,7 +361,7 @@ def train() -> dict:
     knn = KNeighborsClassifier(n_neighbors=k, weights="distance", metric="cosine")
     knn.fit(X_aug_scaled, y_aug)   # fit on ALL augmented data — no holdout
 
-    # ── Step 1.5: sample-count warnings ───────────────────────────────────────
+    # ── Sample-count warnings ─────────────────────────────────────────────────
     warnings = []
     for cat, cnt in counts.items():
         if cnt < 10:
@@ -354,23 +376,19 @@ def train() -> dict:
             )
 
     _last_train_report = {
-        # CV accuracy — the honest, leak-free number to trust
         "accuracy":              cv_acc,
         "cv_n_splits":           n_splits,
-        # Augmented training info (for context, not the accuracy source)
         "n_train":               len(X_aug_scaled),
-        "n_test":                0,           # no separate test set — CV covers this
-        "total_embeddings":      len(X_aug),  # raw × (1 + N_AUGMENT)
+        "n_test":                0,
+        "total_embeddings":      len(X_aug),
         "augmentation_per_image": N_AUGMENT,
-        # KNN config
         "k":                     k,
         "k_cap":                 k_cap,
         "min_class_count":       min_class_count,
-        # Categories and report
         "categories":            categories,
         "counts_per_category":   counts,
         "warnings":              warnings,
-        "classification_report": cv_report,   # from out-of-fold predictions
+        "classification_report": cv_report,
         "trained_at":            time.time(),
     }
 
@@ -380,10 +398,15 @@ def train() -> dict:
         "categories":  categories,
         "last_report": _last_train_report,
     }
-    joblib.dump(bundle, MODEL_PATH)
+
+    # Persist + swap under the lock so classify() never sees a half-written bundle.
     with _model_lock:
+        joblib.dump(bundle, MODEL_PATH)
         _model_bundle = bundle
 
+    log.info(f"[Pipeline] Training done in {time.time() - t0:.1f}s — "
+             f"CV accuracy {cv_acc:.3f}, k={k}, "
+             f"{len(X_aug)} augmented embeddings.")
     return _last_train_report
 
 
@@ -393,20 +416,18 @@ def get_last_train_report() -> Optional[dict]:
 
 def get_train_status() -> dict:
     """Return current background training state for the frontend to poll."""
-    return dict(_train_state)   # shallow copy — safe to return
+    return dict(_train_state)
 
 
 def start_training_background() -> dict:
     """
-    Step 3.1 — Non-blocking training.
+    Non-blocking training.
     Launches train() in a daemon thread and returns immediately.
-    Returns {"status": "running"} or {"status": "error", "error": "..."}
-    if training is already in progress or couldn't start.
+    Returns {"status": "running"} or {"status": "already_running"}.
     """
     global _train_state
 
     if not _train_lock.acquire(blocking=False):
-        # Another train is already running
         return {"status": "already_running"}
 
     _train_state = {"status": "running", "error": None}
@@ -414,14 +435,15 @@ def start_training_background() -> dict:
     def _worker():
         global _train_state
         try:
-            train()                                          # the real work
+            train()
             _train_state = {"status": "done", "error": None}
         except Exception as exc:
+            log.exception("[Pipeline] Training failed.")
             _train_state = {"status": "error", "error": str(exc)}
         finally:
             _train_lock.release()
 
-    t = threading.Thread(target=_worker, daemon=True)
+    t = threading.Thread(target=_worker, daemon=True, name="pipeline-train")
     t.start()
     return {"status": "running"}
 
@@ -429,15 +451,29 @@ def start_training_background() -> dict:
 # --- Classification -----------------------------------------------------------
 
 def classify(image_b64: str) -> dict:
+    """
+    Classify a single image. Called by mqtt_bridge when the arm asks.
+
+    Returns:
+        {
+          "label":          "Keys" | "Unknown",
+          "raw_prediction": what KNN said before threshold,
+          "confidence":     float in [0, 1],
+          "is_unknown":     bool,
+          "threshold":      CONFIDENCE_THRESHOLD,
+          "bin_id":         int (0 = reject)
+        }
+    """
     _try_load_model_from_disk()
     with _model_lock:
-        bundle = _model_bundle          # snapshot under lock; safe to use freely after
+        bundle = _model_bundle
     if bundle is None:
         raise ValueError("No trained model yet. Train the pipeline first.")
 
     img = decode_base64_image(image_b64)
     extractor = get_extractor()
     embedding = extractor.extract(img).reshape(1, -1)
+
     # Must mirror train() exactly: StandardScaler → L2 normalize
     embedding_scaled = normalize(bundle["scaler"].transform(embedding), norm="l2")
 
@@ -460,6 +496,10 @@ def classify(image_b64: str) -> dict:
     is_unknown = confidence < CONFIDENCE_THRESHOLD
     final_label = "Unknown" if is_unknown else str(pred)
     bin_id = 0 if is_unknown else resolve_bin(final_label)
+
+    log.info(f"[Pipeline] classify → {final_label} "
+             f"(raw={pred}, bin={bin_id}, conf={confidence:.3f})")
+
     return {
         "label": final_label,
         "raw_prediction": str(pred),
@@ -470,13 +510,15 @@ def classify(image_b64: str) -> dict:
     }
 
 
-# --- Status ---------------------------------------------------------------------
+# --- Status -------------------------------------------------------------------
 
 def get_status() -> dict:
     _try_load_model_from_disk()
+    with _model_lock:
+        bundle = _model_bundle
     return {
-        "model_loaded": _model_bundle is not None,
-        "categories_trained": _model_bundle["categories"] if _model_bundle else [],
+        "model_loaded": bundle is not None,
+        "categories_trained": bundle["categories"] if bundle else [],
         "dataset_categories": get_categories(),
         "confidence_threshold": CONFIDENCE_THRESHOLD,
         "last_train_report": _last_train_report,

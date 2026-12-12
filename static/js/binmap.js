@@ -50,7 +50,7 @@ function renderBinAssignmentTable() {
   // ── Category rows with dropdowns ─────────────────────────────────────────────
   const categoryRows = categories.length === 0
     ? `<tr><td colspan="3" style="text-align:center;padding:16px;">
-         <span style="color:var(--text-dim);font-size:13px;">No categories yet — go to 01 · CAPTURE first.</span>
+         <span style="color:var(--text-dim);font-size:13px;">No items yet — go to 02 · ADD ITEMS first.</span>
        </td></tr>`
     : categories.map(cat => {
         const currentBin = _binMapState.map[cat] || '';   // int or ''
@@ -72,8 +72,8 @@ function renderBinAssignmentTable() {
     <table>
       <thead>
         <tr>
-          <th>Category</th>
-          <th class="num">Images</th>
+          <th>Item Type</th>
+          <th class="num">Photos</th>
           <th>Assigned Bin</th>
         </tr>
       </thead>

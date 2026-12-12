@@ -8,7 +8,6 @@ document.getElementById('btn-classify').addEventListener('click', async () => {
     }
     const frameData = await frameRes.json();
     await classifyImage(frameData.image);
-    refreshStream('video-classify');
   } catch (e) {
     document.getElementById('classify-empty').style.display = 'block';
     document.getElementById('classify-empty').textContent = e.message;
@@ -28,7 +27,6 @@ document.getElementById('classify-file-upload').addEventListener('change', async
   });
   await classifyImage(dataUrl);
   e.target.value = '';
-  refreshStream('video-classify');
 });
 
 
@@ -45,12 +43,23 @@ async function classifyImage(image) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ image })
     });
-    const data = await res.json();
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (_) {
+      throw new Error(text || `Classification failed (HTTP ${res.status})`);
+    }
     if (!res.ok) throw new Error(data.detail || 'Classification failed');
 
     document.getElementById('classify-empty').style.display = 'none';
     const readout = document.getElementById('classify-readout');
     readout.style.display = 'block';
+
+    const src = document.getElementById('classify-source');
+    if (src) {
+      src.textContent = `CHECKED BY: Manual Check · ${new Date().toLocaleTimeString()}`;
+    }
 
     const labelEl = document.getElementById('classify-label');
     labelEl.textContent = data.label;
